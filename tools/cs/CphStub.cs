@@ -9,16 +9,20 @@
 // what the checks expect. It does not prove Streamer.bot's own compiler accepts it.
 // TryGetArg converts a value as Convert.ChangeType does (a Boolean read as a string is
 // "True"); that Streamer.bot converts a trigger's Boolean and Int32 arguments the same
-// way was not checked. So nothing run against this stub can tell Ticker Announce's Arg(),
-// which reads an argument as an object and turns it into text itself, from a plain
-// TryGetArg<string> read: both give "True" for a Boolean here, and putting the string read
-// back leaves every check green. No check pretends otherwise. Only the gift-sub and
-// gift-bomb pass in Streamer.bot itself shows that the action reads those arguments.
+// way was not checked. With StrictStringReads on, TryGetArg<string> of a value that is not
+// a string gives nothing instead (false, null), the other way Streamer.bot might behave.
+// verify-cs.mjs runs every row of the table that passes a Boolean or an Int32 both ways
+// (review of Sprint 12, finding 17), so a plain TryGetArg<string> read of such an argument,
+// put back where Ticker Announce's Arg() or Ticker Command's `value` read an object and
+// turn it into text, fails a check. What Streamer.bot itself does is still not known: only
+// the gift-sub and gift-bomb pass in Streamer.bot itself shows that the action reads those
+// arguments.
 //
-// Built from Timbre's tools/cs/CphStub.cs, with two more hooks: reading one named
+// Built from Timbre's tools/cs/CphStub.cs, with three more hooks: reading one named
 // argument can be made to throw (Ticker Command and Ticker Announce never write a
-// global, so the SetGlobalVar hook alone could not reach their catch blocks), and every
-// broadcast can be made to throw (to reach the try round the broadcast inside a catch).
+// global, so the SetGlobalVar hook alone could not reach their catch blocks), every
+// broadcast can be made to throw (to reach the try round the broadcast inside a catch),
+// and string reads can be made strict (StrictStringReads, above).
 
 using System;
 using System.Collections.Generic;
@@ -36,6 +40,7 @@ public class CphStub
     public string ThrowOnSetKey = null;  // a global whose write throws
     public string ThrowOnArg = null;     // an argument whose read throws
     public bool ThrowOnBroadcast = false; // every broadcast throws
+    public bool StrictStringReads = false; // TryGetArg<string> of a value that is not a string gives nothing
     public string ThrowText = DefaultThrowText;
 
     public T GetGlobalVar<T>(string name, bool persisted = true)
@@ -57,6 +62,11 @@ public class CphStub
         object o;
         if (Args.TryGetValue(name, out o) && o != null)
         {
+            if (StrictStringReads && typeof(T) == typeof(string) && !(o is string))
+            {
+                value = default(T);
+                return false;
+            }
             value = (T)Convert.ChangeType(o, typeof(T), CultureInfo.InvariantCulture);
             return true;
         }

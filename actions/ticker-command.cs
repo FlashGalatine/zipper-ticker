@@ -12,12 +12,18 @@
 //     here). Never add Set Argument sub-actions to Ticker Command itself:
 //     they would run on every run and replace the command and value of every caller.
 //     These two (an explicit `command` argument, no `commandId`) are relayed as
-//     they are, whatever the command.
+//     they are, whatever the command. `value` is read as an object and turned into
+//     text here, with the invariant culture, as Ticker Announce reads its arguments,
+//     but without the trim Ticker Announce applies to them: a Boolean reads "True"
+//     and an Int32 its digits, whatever Streamer.bot's TryGetArg does when asked
+//     for a string.
 //   • Chat Command triggers — attach them directly, NO Set Argument needed.
 //     SB command triggers set their own `command` (the matched chat command,
 //     e.g. "!ticker") + `commandId`; this action detects that and maps:
 //       "!ticker <cmd> [value…]" → first word of rawInput = command, rest = value
-//     Any other chat command "!foo" is the command "foo", with rawInput as value.
+//     (the word ends at the first space of any kind: a no-break or an ideographic
+//     space ends it as a plain one does). Any other chat command "!foo" is the
+//     command "foo", with rawInput as value.
 //     Chat input, through "!ticker <cmd>" or a dedicated "!cmd", relays ONLY the
 //     commands in CHAT_ALLOWED below: start, stop, pollNow, status and setTopN,
 //     matched without regard to case and relayed as written there ("!ticker
@@ -26,6 +32,9 @@
 //     relayed or broadcast. The same holds for a bare `rawInput` with no `command`
 //     argument (a trigger or a Set Argument setup that carries only rawInput).
 //     Everything else stays on the control page and a Stream Deck.
+//     The action does not check who typed the command: in the chat command's own
+//     settings (Commands tab), allow only moderators and the broadcaster (README,
+//     setup step 1).
 //
 // Commands the sidecar understands (docs/PROTOCOL.md): setUrl, start, stop,
 // pollNow, setInterval, setCaps, setCapsText, setCapsLogo, setOptions,
@@ -33,8 +42,8 @@
 // setAutoSchedule, status. Names match without regard to case. "__status" is
 // reserved: the sidecar sends its status through this action that way.
 //
-// LOG: each relay is logged at info, except a `status` or `__status` that does not
-// come from chat (the control page asks for a status every 10 seconds, and the sidecar
+// LOG: each relay is logged at info, as the JSON it broadcasts (its value whole, as it
+// was sent), except a `status` or `__status` that does not come from chat (the control page asks for a status every 10 seconds, and the sidecar
 // sends one after every command and poll): those are relayed and not logged. A chat
 // command, "!ticker status" included, is logged; a refused one is a warning.
 //
@@ -59,6 +68,7 @@
 
 using System;
 using System.Text;
+using System.Globalization;
 
 public class CPHInline
 {
@@ -79,7 +89,8 @@ public class CPHInline
             bool chat = false;      // a chat Command trigger (commandId set)
             bool bareInput = false; // rawInput alone, with no command argument
 
-            string c, v, raw, cid;
+            string c, raw, cid;
+            object vo;
             CPH.TryGetArg("rawInput", out raw);
             raw = raw == null ? "" : raw.Trim();
 
@@ -95,7 +106,7 @@ public class CPHInline
                 if (chatCmd == "ticker")
                 {
                     // "!ticker setTopN 4" → command=setTopN, value=the rest
-                    int sp = raw.IndexOf(' ');
+                    int sp = FirstSpace(raw);
                     command = sp < 0 ? raw : raw.Substring(0, sp);
                     value = sp < 0 ? "" : raw.Substring(sp + 1).Trim();
                 }
@@ -109,16 +120,17 @@ public class CPHInline
             }
             else if (CPH.TryGetArg("command", out c) && !string.IsNullOrWhiteSpace(c))
             {
-                // Control page / Stream Deck: explicit { command, value } args.
+                // Control page / Stream Deck: explicit { command, value } args. The value is
+                // read as an object and turned into text here, not trimmed (header).
                 command = c.Trim();
-                if (CPH.TryGetArg("value", out v) && v != null) value = v;
+                if (CPH.TryGetArg("value", out vo) && vo != null) value = Convert.ToString(vo, CultureInfo.InvariantCulture);
             }
             else if (raw.Length > 0)
             {
                 // Bare rawInput (a trigger, or a Set Argument setup, that carries only
                 // rawInput): limited to the chat list below, as chat is.
                 bareInput = true;
-                int sp = raw.IndexOf(' ');
+                int sp = FirstSpace(raw);
                 command = sp < 0 ? raw : raw.Substring(0, sp);
                 value = sp < 0 ? "" : raw.Substring(sp + 1).Trim();
             }
@@ -175,6 +187,15 @@ public class CPHInline
         foreach (string name in CHAT_ALLOWED)
             if (lower == name.ToLowerInvariant()) return name;
         return null;
+    }
+
+    // Where the first word of rawInput ends: at the first space of any kind, a no-break
+    // or an ideographic space as well as a plain one (the characters Trim() takes), or -1.
+    static int FirstSpace(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+            if (char.IsWhiteSpace(s[i])) return i;
+        return -1;
     }
 
     static bool IsStatus(string command)

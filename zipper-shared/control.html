@@ -8,8 +8,9 @@
   Browser control page — open http://127.0.0.1:7474/zipper-shared/control.html
   in any browser (or dock it in OBS: Docks → Custom Browser Docks). The buttons
   go through the "Ticker Command" Streamer.bot action, and the Announce box
-  through "Ticker Announce"; the sidecar answers with ticker:status snapshots,
-  and the live preview mirrors ticker:update.
+  through "Ticker Announce"; the sidecar answers with ticker:status snapshots
+  (relayed by Ticker Command as command "__status"), and the live preview
+  mirrors ticker:update.
   ?sbport=<n> overrides the Streamer.bot WebSocket port (1 to 65535). Any other
   value, an empty one too, makes the page connect to nothing, and the banner
   says so.
@@ -185,14 +186,24 @@
   //                  (its __ZIPPER_SB_PORT_REFUSED, or sb:connection's reason)
   //   offline        the socket is closed: "Streamer.bot offline"
   //   missing        an answer "The action '…' was not found": "Action missing", naming it
-  //   refused        any other error answer, in Streamer.bot's own words
-  //   runError       a ticker:error (an action threw, or refused what it was sent), until the next echo, status or
-  //                  reconnect
-  //   noAnswer       a click's action answered ok (or not at all) and the click's echo
-  //                  did not come within ECHO_WAIT_MS: "<action> did not answer"
-  //   sidecarSilent  a click's echo came and no status followed within HEARTBEAT_MS:
-  //                  the sidecar note (body.no-sidecar). Streamer.bot is fine; the
-  //                  sidecar is not running.
+  //   refused        any other error answer, in Streamer.bot's own words (one action at
+  //                  a time: a refusal of another takes its place)
+  //                  Either lasts until an ok answer for that action, or a reconnect. For
+  //                  Ticker Push, which the page runs only as its connect-sync, also until
+  //                  any ticker:update (Ticker Push is the action that broadcasts one).
+  //   runError       a ticker:error: an action threw (code "exception"), or Ticker Push
+  //                  refused a tickerPayload that does not start with { and end with }
+  //                  (code "bad-payload"). A command Ticker Command refuses, and a run
+  //                  Ticker Announce skips, broadcast none. It lasts until the echo of a
+  //                  command this page sent (a click, or the status probe), a
+  //                  ticker:announce, or a reconnect; not the sidecar's status, which
+  //                  follows most pushes the sidecar makes, nor another sender's command
+  //   noAnswer       a click's action, or the status probe's, answered ok (or not at all)
+  //                  and its echo did not come within ECHO_WAIT_MS: "<action> did not answer"
+  //   sidecarSilent  the echo of a Ticker Command the page sent (a click, or the status
+  //                  probe on connect and every PROBE_MS) came and no status followed
+  //                  within HEARTBEAT_MS: the sidecar note (body.no-sidecar). Streamer.bot
+  //                  is fine; the sidecar is not running.
   const ECHO_WAIT_MS = 1500;
   const HEARTBEAT_MS = 3000;
   const PROBE_MS = 10000;
@@ -239,11 +250,14 @@
   }
 
   // The page's own notes, under its status line: the Default queue, and clicks a
-  // closed connection dropped.
+  // closed connection dropped. The page hears which queue Ticker Push is in only in the
+  // answer to its connect-sync, the one Ticker Push it sends, so the note marks it as of
+  // connect (the owner's ruling on Sprint 12 review finding 14).
+  const AS_OF_CONNECT = ' (as of connect)';
   function showNotes() {
     const inDefault = [...link.defaultQueue];
     const queueNote = inDefault.length
-      ? `${inDefault.join(' and ')} ${inDefault.length > 1 ? 'are' : 'is'} in Streamer.bot's Default queue, where two runs of one action that arrive together can both run with one run's arguments. Put Ticker Command, Ticker Push and Ticker Announce in one blocking queue (README, setup step 1).`
+      ? `${inDefault.map((a) => (a === 'Ticker Push' ? a + AS_OF_CONNECT : a)).join(' and ')} ${inDefault.length > 1 ? 'are' : 'is'} in Streamer.bot's Default queue, where two runs of one action that arrive together can both run with one run's arguments. Put Ticker Command, Ticker Push and Ticker Announce in one blocking queue (README, setup step 1).`
       : '';
     $('page-note').textContent = [queueNote, clickNote].filter(Boolean).join('\n');
   }
@@ -254,9 +268,10 @@
     return 'The last click may not have run: the connection to Streamer.bot closed while it was on its way.';
   }
 
-  // Sidecar liveness: every command should draw a ticker:status from the sidecar. Once a
-  // click's echo is in (Streamer.bot ran Ticker Command), a status is due within
-  // HEARTBEAT_MS; if none comes, the sidecar is not running.
+  // Sidecar liveness: every command should draw a ticker:status from the sidecar. Once the
+  // echo of a Ticker Command the page sent is in (a click's, or the status probe's on
+  // connect and every PROBE_MS), a status is due within HEARTBEAT_MS; if none comes, the
+  // sidecar is not running.
   let heartbeatTimer = null;
   function clearHeartbeat() { if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; } }
   function armHeartbeat() {
@@ -354,11 +369,20 @@
   for (const id of FIELDS) live[id] = boxValue(id);
 
   function markDirty(id) { if (!dirty.has(id)) dirty.set(id, null); $(id).classList.add('dirty'); }
-  function markClean(id) { dirty.delete(id); $(id).classList.remove('dirty'); }
+  function markClean(id) { dirty.delete(id); boxRequest.delete(id); $(id).classList.remove('dirty'); }
   // A dirty field was sent: what its box held, and what a status will carry once the
   // sidecar has it.
   function noteSent(id, expect) { if (dirty.has(id)) dirty.set(id, { box: boxValue(id), expect }); }
   function revert(id) { markClean(id); setBox(id, live[id]); }
+  // A checkbox's click is its Apply, and every status carries the box's whole state. So a
+  // click that never reached Ticker Command puts the box back as the last status had it
+  // (review finding 15): one not sent (Streamer.bot offline), one Streamer.bot refused, and
+  // one a close dropped, waiting or on its way (it may not have run: the status after the
+  // reconnect says). Left marked, the box would show what was not sent until Esc or a
+  // reload, and a second click would send the opposite. The request each box's last send
+  // went out on, kept until the box is settled or put back:
+  const boxRequest = new Map(); // 'autosched' or 'msgon' → request id
+  function revertBoxesOf(ids) { for (const [id, req] of [...boxRequest]) if (ids.has(req)) revert(id); }
   // A value from a status (raw: as the status carries it). A clean field takes it; a dirty
   // one only when it is what the field's own last send will be stored as, and the box
   // still holds what was sent.
@@ -407,7 +431,10 @@
   $('autosched').onchange = () => {
     markDirty('autosched');
     const on = $('autosched').checked;
-    if (send('setAutoSchedule', on)) noteSent('autosched', on);
+    const id = send('setAutoSchedule', on);
+    if (!id) { revert('autosched'); return; }
+    noteSent('autosched', on);
+    boxRequest.set('autosched', id);
   };
   // One command per button — NOT several. Firing multiple DoActions to the same
   // Streamer.bot action in a burst makes SB bleed their arguments together (the
@@ -433,15 +460,19 @@
   };
   // Text and toggle ride one batched command, so flipping the checkbox can apply
   // the text sitting in the box without a second (arg-bleeding) DoAction. The
-  // checkbox counts as the message's Apply, and Apply sends the checkbox.
+  // checkbox counts as the message's Apply, and Apply sends the checkbox. Gives whether it
+  // was sent.
   const sendMessage = () => {
     const m = { text: $('msgtext').value, enabled: $('msgon').checked };
-    if (!send('setMessage', JSON.stringify(m))) return;
+    const id = send('setMessage', JSON.stringify(m));
+    if (!id) return false;
     noteSent('msgtext', m.text.slice(0, 1000));
     noteSent('msgon', m.enabled);
+    if (dirty.has('msgon')) boxRequest.set('msgon', id);
+    return true;
   };
-  $('btn-msg').onclick = sendMessage;
-  $('msgon').onchange = () => { markDirty('msgon'); sendMessage(); };
+  $('btn-msg').onclick = () => { sendMessage(); };
+  $('msgon').onchange = () => { markDirty('msgon'); if (!sendMessage()) revert('msgon'); };
   // The Announce box clears only when its announcement comes back (the echo), so one
   // typed while Streamer.bot is offline, or that its action never runs, is kept. A click
   // while the same text is still on its way sends nothing: it would show it twice.
@@ -480,6 +511,8 @@
       const notSent = (d.notSentIds || []).filter((id) => !probeIds.has(id)).length;
       const onItsWay = !!(d.inFlight && !probeIds.has(d.inFlight.id));
       if (notSent || onItsWay) clickNote = droppedNote(notSent, onItsWay);
+      // A checkbox click the close dropped, waiting or on its way, goes back (finding 15).
+      revertBoxesOf(new Set([...(d.notSentIds || []), d.inFlight ? d.inFlight.id : null]));
     }
     showBanner();
     showNotes();
@@ -498,12 +531,15 @@
   window.addEventListener('sb:action-error', (e) => {
     const d = e.detail || {};
     endEchoWait(d.id);
+    revertBoxesOf(new Set([d.id])); // a checkbox click Streamer.bot refused did not run (finding 15)
     if (d.code === 'action-missing') link.missing.add(d.action);
     else link.refused = { action: d.action, error: d.error || '' };
     showBanner();
   });
   window.addEventListener('sb:action-timeout', (e) => startEchoWait((e.detail || {}).id));
-  // An action threw. The message is shown; a code, when there is one, after it.
+  // An action threw, or Ticker Push refused its payload. The message is shown, with the code
+  // after it in brackets unless the message already names it; with no message, the code
+  // alone; with neither, "no reason given".
   window.addEventListener('ticker:error', (e) => {
     const d = e.detail || {};
     const message = typeof d.message === 'string' ? d.message.trim() : '';
@@ -533,12 +569,15 @@
   // its pollNotice a fact about the last good poll (start.gg's page limit), shown as a notice, not an error.
   window.addEventListener('ticker:command', (e) => {
     const d = e.detail || {};
-    // Ticker Command ran: it is there and it works, and an earlier ticker:error is over.
+    // Ticker Command ran: it is there and it works.
     link.noAnswer.delete('Ticker Command');
-    link.runError = null;
     if (d.command !== '__status') {
       const hit = echoOf((x) => x.action === 'Ticker Command' && x.command === d.command && x.value === d.value);
-      if (hit) { endEchoWait(hit[0]); armHeartbeat(); } // the sidecar's status is due now
+      // Only the echo of a command this page sent ends an earlier ticker:error (the owner's
+      // ruling on Sprint 12 review finding 13). The sidecar's status does not: it follows
+      // most pushes the sidecar makes, so it would take a failed push's line away at once.
+      // Nor does a command another sender ran.
+      if (hit) { endEchoWait(hit[0]); link.runError = null; armHeartbeat(); } // the sidecar's status is due now
       showBanner();
       return;
     }
@@ -578,19 +617,35 @@
       (s.se?.lastError ? `<br><span class="err">SE: ${esc(s.se.lastError)}</span>` : '');
   });
 
-  // Live mini-preview of what the strip is showing.
+  // Live mini-preview of what the strip is showing. Another sender's payload is not
+  // normalised, so the preview skips what the overlay skips (ticker.js's isEntry and
+  // listOf; review finding 16): a null or other non-object entry, a list that is not an
+  // array, and message lines with no text. So a bad entry never leaves the preview on the
+  // payload before it.
+  const isEntry = (x) => x !== null && typeof x === 'object';
+  const listOf = (x) => (Array.isArray(x) ? x : []);
   window.addEventListener('ticker:update', (e) => {
+    // Ticker Push is the action that broadcasts a ticker:update (actions/ticker-push.cs), so
+    // any ticker:update ends an "Action missing" or "refused" line about it (the owner's
+    // ruling on Sprint 12 review finding 14): the page runs Ticker Push only as its
+    // connect-sync, so no answer of its own would end that line before a reconnect. A line
+    // about another action stays, and so does a ticker:error line.
+    link.missing.delete('Ticker Push');
+    if (link.refused && link.refused.action === 'Ticker Push') link.refused = null;
+    showBanner();
     const p = e.detail || {};
     const rows = [];
     // Message mode covers the strip — preview it the same way, not the results
     // still arriving underneath.
-    if (p.message?.lines?.length) {
-      for (const line of p.message.lines) rows.push(`<div class="m"><b>${esc(line)}</b></div>`);
+    const lines = listOf(p.message?.lines).map((l) => String(l ?? '').trim()).filter(Boolean);
+    if (lines.length) {
+      for (const line of lines) rows.push(`<div class="m"><b>${esc(line)}</b></div>`);
       $('preview').innerHTML = rows.join('');
       return;
     }
     if (p.tournament?.name) rows.push(`<div class="m"><b>${esc(p.tournament.name)}</b></div>`);
-    for (const m of p.matches || []) {
+    for (const m of listOf(p.matches)) {
+      if (!isEntry(m)) continue;
       const rnd = `<span class="rnd">${esc(m.round || '')}</span>`;
       if (m.state === 'completed') {
         rows.push(`<div class="m">${rnd}<span class="${m.winner === 1 ? 'win' : ''}">${esc(m.p1?.name)}</span> ${esc(m.p1?.score)}–${esc(m.p2?.score)} <span class="${m.winner === 2 ? 'win' : ''}">${esc(m.p2?.name)}</span></div>`);
@@ -602,7 +657,7 @@
         rows.push(`<div class="m">${rnd}up next · ${esc(m.p1?.name)} vs ${esc(m.p2?.name)}</div>`);
       }
     }
-    for (const s of p.standings || []) rows.push(`<div class="m">#${esc(s.placement)} ${esc(s.name)}</div>`);
+    for (const s of listOf(p.standings)) if (isEntry(s)) rows.push(`<div class="m">#${esc(s.placement)} ${esc(s.name)}</div>`);
     $('preview').innerHTML = rows.length ? rows.join('') : '<span class="dim">empty ticker payload</span>';
   });
 

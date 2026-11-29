@@ -337,6 +337,18 @@ async function gql({ operationName, query, variables, apiKey, signal }) {
     : gqlPublicProxy({ operationName, query, variables, signal });
 }
 
+// A good answer's body, parsed, or an error in fixed words that names the path (`who`):
+// a page served in place of the API (a captive portal, a proxy) or an empty body reads
+// "<who>: the answer was not JSON", and a body that is not an object or an array (the JSON
+// null) "<who>: the answer was not the expected shape". V8's own SyntaxError or TypeError
+// would quote the start of the site's answer and name no platform.
+function answerOf(res, who) {
+  let body;
+  try { body = res.json(); } catch { throw new Error(`${who}: the answer was not JSON`); }
+  if (body === null || typeof body !== 'object') throw new Error(`${who}: the answer was not the expected shape`);
+  return body;
+}
+
 async function gqlOfficialApi({ operationName, query, variables, apiKey, signal }) {
   const res = await guardedFetch(API_ENDPOINT, {
     method: 'POST',
@@ -356,7 +368,7 @@ async function gqlOfficialApi({ operationName, query, variables, apiKey, signal 
     throw statusError('start.gg API: rate limit exceeded (default 80 requests / 60 seconds per token) — raise the poll interval', res);
   }
   if (!res.ok) throw statusError(`start.gg API ${res.status}: ${res.statusText}`, res);
-  const obj = res.json();
+  const obj = answerOf(res, 'start.gg API');
   if (obj.errors) throw new Error(`start.gg API GraphQL: ${obj.errors[0]?.message ?? 'unknown'}`);
   return obj.data ?? null;
 }
@@ -393,7 +405,7 @@ async function gqlPublicProxy({ operationName, query, variables, signal }) {
       throw statusError(`start.gg 400: ${text.slice(0, 240)} — the public proxy may not allow the sets query; set "startggApiKey" in config.json`, res);
     }
     if (!res.ok) throw statusError(`start.gg ${res.status}: ${res.statusText}`, res);
-    const arr = res.json();
+    const arr = answerOf(res, 'start.gg');
     const first = arr[0];
     if (first?.errors) throw new Error(`start.gg GraphQL: ${first.errors[0]?.message ?? 'unknown error'}`);
     return first?.data ?? null;

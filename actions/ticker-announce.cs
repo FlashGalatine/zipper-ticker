@@ -6,6 +6,8 @@
 //
 // Broadcasts: { type:"ticker:announce", kind, text, duration }
 //   kind ∈ sub | raid | milestone | custom   (anything else renders as custom)
+//   duration in whole seconds: 8 when it is missing, not a whole number, or too large
+//   for an int; otherwise held to 2-30.
 //
 // Call styles:
 //   • SB Twitch triggers — add this action to your Subscription, Resubscription,

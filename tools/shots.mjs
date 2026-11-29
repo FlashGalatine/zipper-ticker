@@ -3,20 +3,27 @@
 // server. Run: npm run shots   (needs: npm install; playwright-core is a dev dependency)
 //
 // Uses the mock on HTTP 7476 / WS 8082, and stops with one line when anything already
-// answers on them. The mock is stopped when the run ends.
+// answers on them. The mock is stopped when the run ends. The suites' fence
+// (tools/suite-fence.mjs) keeps this process, the mock and every page off 8080, 7474, 7496
+// and any host that is not this machine; a refusal ends the run with an error.
 
 import { spawn } from 'node:child_process';
 import { readFile, mkdir } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FENCE_PRELOAD, refuseForbiddenPorts, installProcessFence, pageWsFence, waitMockUp } from './suite-fence.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = resolve(ROOT, 'docs');
 const HTTP_PORT = 7476;
 const WS_PORT = 8082;
 const HTTP = `http://127.0.0.1:${HTTP_PORT}`;
+const WS_URL = `ws://127.0.0.1:${WS_PORT}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const refusals = [];
+const fenceRefused = (line) => { refusals.push(line); console.error(`shots: ${line}`); };
+refuseForbiddenPorts('shots', [HTTP_PORT, WS_PORT]);
 
 function portAnswers(port) {
   return new Promise((res) => {
@@ -35,6 +42,7 @@ function portAnswers(port) {
     process.exit(1);
   }
 }
+installProcessFence(fenceRefused);
 
 const { chromium } = await import('playwright-core');
 
@@ -48,19 +56,23 @@ let browser = null;
 try {
   // Without the API keys a developer may have set: the mock needs none.
   const mockEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !['CHALLONGE_API_KEY', 'STARTGG_API_KEY'].includes(k.toUpperCase())));
-  mock = spawn(process.execPath, [resolve(ROOT, 'mock-sb-server.mjs')], {
+  // With the fence, and up only once it says it holds both its ports (see verify-render.mjs).
+  mock = spawn(process.execPath, ['--require', FENCE_PRELOAD, resolve(ROOT, 'mock-sb-server.mjs')], {
     env: { ...mockEnv, SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), MOCK_EXIT_WITH_PARENT: '1', MOCK_ARG_BLEED: '' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let mockOut = '';
   mock.stdout.on('data', (d) => { mockOut = (mockOut + d).slice(-20000); });
   mock.stderr.on('data', (d) => { mockOut = (mockOut + d).slice(-20000); });
-  let up = false;
-  for (let i = 0; i < 80 && !up && mock.exitCode === null; i++) {
-    try { up = (await fetch(`${HTTP}/mock/stats`)).ok; } catch {}
-    if (!up) await sleep(100);
-  }
-  if (!up) throw new Error(`the mock server did not come up (${mock.exitCode === null ? 'no answer in 8 s' : `it exited with code ${mock.exitCode}`})\n${mockOut}`);
+  const up = await waitMockUp(mock, () => mockOut);
+  if (!up.up) throw new Error(`the mock server did not come up (${up.why})\n${mockOut}`);
+  // Each page may open a WebSocket to the mock only; a refusal is an error of the run.
+  const newPage = async (viewport) => {
+    const page = await browser.newPage({ viewport });
+    await page.addInitScript(pageWsFence, WS_URL);
+    page.on('console', (msg) => { if (msg.type() === 'error' && msg.text().startsWith('[zipper-ws-fence]')) fenceRefused(msg.text()); });
+    return page;
+  };
   await fetch(`${HTTP}/mock/push`, {
     method: 'POST',
     body: await readFile(resolve(ROOT, 'platforms', 'fixtures', 'sample-update.json'), 'utf-8'),
@@ -73,7 +85,7 @@ try {
   if (!browser) throw new Error('no Chromium available');
 
   for (const w of [1920, 640]) {
-    const page = await browser.newPage({ viewport: { width: w, height: 72 } });
+    const page = await newPage({ width: w, height: 72 });
     await page.goto(`${HTTP}/zipper-overlay/ticker.html?w=${w}&sbport=${WS_PORT}`);
     await page.waitForSelector('.track .seg .item', { timeout: 8000 });
     await sleep(600);
@@ -82,7 +94,7 @@ try {
     console.log(`docs/ticker-${w}.png`);
   }
 
-  const page = await browser.newPage({ viewport: { width: 700, height: 900 } });
+  const page = await newPage({ width: 700, height: 900 });
   await page.goto(`${HTTP}/zipper-shared/control.html?sbport=${WS_PORT}`);
   await page.waitForSelector('#preview .m', { timeout: 8000 });
   // The whole page, however tall it is: a fixed 900 px frame ended inside it. fullPage
@@ -90,6 +102,7 @@ try {
   await page.screenshot({ path: resolve(DOCS, 'control.png'), fullPage: true });
   await page.close();
   console.log('docs/control.png');
+  if (refusals.length) throw new Error(`the suites' fence refused ${refusals.length} connection(s); the shots may show a page that was not on the mock`);
 } catch (err) {
   console.error(`shots: ${err.stack || err}`);
   process.exitCode = 1;

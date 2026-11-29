@@ -6,9 +6,10 @@
 //     JSON. The action persists it to the global `ticker.payload` and broadcasts
 //     it verbatim.
 //   • Sync-on-connect path — panel-core.js calls DoAction "Ticker Push" with NO
-//     tickerPayload when an overlay (re)connects. The action re-broadcasts the
-//     persisted global (or an empty ticker:update if nothing was ever pushed),
-//     recreating the state-on-connect replay Streamer.bot doesn't have.
+//     tickerPayload whenever a page that loads it (an overlay, or the control page)
+//     connects or reconnects. The action re-broadcasts the persisted global (or an
+//     empty ticker:update if nothing was ever pushed), recreating the state-on-connect
+//     replay Streamer.bot doesn't have.
 //
 // HOW TO USE (see README.md for the full walkthrough):
 //   1. Streamer.bot -> Actions -> add an action named EXACTLY "Ticker Push"

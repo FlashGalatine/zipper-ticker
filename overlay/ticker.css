@@ -8,8 +8,8 @@
 
   --ticker-bg: #101318;
   --ticker-fg: #e8ecf1;
-  --ticker-accent: #ffd166;     /* winner name + separators + LIVE pip ring */
-  --ticker-live: #ff4d5e;       /* LIVE pip */
+  --ticker-accent: #ffd166;     /* winner name, ◆ separators, standings places, sub + milestone pills */
+  --ticker-live: #ff4d5e;       /* LIVE pip and its ring, LIVE tag, raid pill */
   --ticker-muted: #8b94a3;      /* round labels, "Up next" prefix */
   --ticker-message-fg: #e8ecf1; /* persistent message text */
   --ticker-cap-bg: #1b2330;     /* end caps */

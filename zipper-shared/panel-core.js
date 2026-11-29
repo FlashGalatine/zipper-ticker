@@ -13,11 +13,14 @@
 //                     sidecar's status arrives this way too, as command "__status"
 //                     with the status JSON as its value.
 //   ticker:announce — an announcement: { kind, text, duration }.
-//   ticker:error    — an action threw, or refused what it was sent: { code, message,
-//                     action }, action being the sender's name (an action pasted
-//                     before 1.0.32 sends { message } alone). Read `message`; read
-//                     `code` only when it is there. Nothing here or on the pages
-//                     reads `action`.
+//   ticker:error    — { code, message, action }, action being the sender's name (an
+//                     action pasted before 1.0.32 sends { message } alone): an action
+//                     threw (code "exception"), or Ticker Push refused a tickerPayload
+//                     that does not start with { and end with } (code "bad-payload";
+//                     nothing is stored). A command Ticker Command refuses, and a run
+//                     Ticker Announce skips, broadcast nothing: they are only logged.
+//                     Read `message`; read `code` only when it is there. Nothing here
+//                     or on the pages reads `action`.
 //
 // It raises these of its own, named outside ticker:* so no broadcast can pass for one:
 //
@@ -49,8 +52,10 @@
 //   In the last three, `id` is the request's id and `sync` is true for the
 //   connect-sync request (below), false for one sent through __ZIPPER_DO_ACTION.
 //
-// Streamer.bot has no state-on-connect replay. We recreate it: after the
-// Subscribe is acknowledged we fire a DoAction naming the push action, which
+// Streamer.bot has no state-on-connect replay. We recreate it: when the
+// Subscribe is acknowledged, or SYNC_FALLBACK_MS (400 ms) after it was sent if
+// no acknowledgement has been recognised by then (whichever comes first; once
+// per connection), we fire a DoAction naming the push action, which
 // re-broadcasts the persisted payload — so a source added mid-tournament paints
 // immediately instead of staying blank. That request goes on its own id, not
 // through the send queue below, and its reply is read like any other.

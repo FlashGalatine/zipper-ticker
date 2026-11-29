@@ -51,7 +51,8 @@ action files changed in their comments only, and their code is the same as in
 
 Copy the folder and refresh the OBS overlay source. Then, in Streamer.bot,
 re-paste **Ticker Command**, **Ticker Announce** and **Ticker Push**, and only
-after `Ticker Announce` compiles add its **Gift Subscription** and **Gift Bomb**
+after `Ticker Announce` compiles, with the three bus actions in the blocking
+queue of setup step 1, add its **Gift Subscription** and **Gift Bomb**
 triggers. The sidecar needs no restart and the control dock no reload. Re-pasting
 **Ticker Sidecar Start** is optional; if you do, set `BUNDLE` to your Zipper
 folder again and keep the `System.dll` reference.
@@ -61,8 +62,15 @@ folder again and keep the `System.dll` reference.
 - **Chat can send five commands only:** `start`, `stop`, `pollNow`, `status` and
   `setTopN`, in any letter case. Every other command, `setUrl` and the message
   commands included, is refused with one warning in Streamer.bot's log and
-  never reaches the sidecar. The control page and a Stream Deck are not
-  limited. Before, the sidecar refused them; now the action does, too.
+  never reaches the sidecar. The control page, and a Stream Deck that sets the
+  `command` argument (and `value`, if the command takes one), are not limited.
+  A setup that sets only `rawInput`, with no `command` argument, used to relay
+  any command; it is now held to the five, as chat is, and the log says to set
+  `command` and `value` instead. Before, chat could send every command: the
+  sidecar turns down only names it does not know, and still does. Now the
+  action refuses everything from chat but the five. The sidecar cannot tell
+  where a command came from, so a `Ticker Command` pasted before this release
+  keeps relaying them until it is re-pasted.
 - **A gift sub reads "Gifter gifted a sub to Recipient!"**, and a gift bomb is
   announced once ("Gifter gifted 5 subs!"). The gift subs that belong to a bomb
   announce nothing. An anonymous gift reads "Someone".
@@ -71,14 +79,18 @@ folder again and keep the `System.dll` reference.
 - **An action's error names the action and no longer carries the exception's
   text.** `ticker:error` is `{ type, code, message, action }`; the full error is
   in Streamer.bot's log. See `docs/PROTOCOL.md`.
-- **`Ticker Push` refuses a payload that is not a JSON object** with the code
-  `bad-payload`.
+- **`Ticker Push` refuses a `tickerPayload` that does not start with `{` and end
+  with `}`** (after trimming white space) with the code `bad-payload`, and
+  stores nothing. It does not parse the JSON: `{not json}` is stored and
+  broadcast.
 
 ### Fixed
 
-- **Streamer.bot's log no longer fills with status lines.** An open control page
-  wrote two lines every 10 seconds, and every poll two more. A command typed in
-  chat is still logged.
+- **Streamer.bot's log no longer fills with status lines.** Before, an open
+  control page wrote two lines every 10 seconds, every poll one more (its
+  status), and every command one more. Now a status is logged only when it is
+  typed in chat. Every other command is still logged, from any surface, and so
+  is `Ticker Push`'s line for each push.
 - **`Ticker Sidecar Start` no longer carries the author's own folder.** It has a
   placeholder `BUNDLE`, says so when the folder is wrong, does not start a
   second sidecar when one already holds port 7496, and says whether the new one
@@ -86,8 +98,10 @@ folder again and keep the `System.dll` reference.
 
 ### Development
 
-- The mock refuses what the C# refuses and counts it (`refusedCount`);
-  `/mock/oldcs?on=1` stands in for an action pasted before this release.
+- The mock refuses what the C# refuses; `refusedCount` counts the commands
+  `Ticker Command` refused from chat or from a bare `rawInput` (a `bad-payload`
+  refusal is not counted); `/mock/oldcs?on=1` stands in for an action pasted
+  before this release.
 - `npm run verify:cs` compiles the launcher with and without `System.dll` and
   runs a copy of it on side ports.
 - `npm run verify` 579 checks (was 568), `npm run verify:render` 181 (was 173),
@@ -118,9 +132,11 @@ overlay source needs no refresh.
   are read newest first, 50 at a time, and the reading stops once it holds
   enough finished sets for the strip (**Max ticker items**). With **Top N** on,
   every page is still read.
-- **An event with more than 500 sets says so.** When a poll reads all 500 and
-  more remain, the control page's status line carries a notice, and the strip
-  shows the newest. Before, the older sets were dropped with no word.
+- **A poll stopped by the 500-set limit says so.** When a poll reads all 500
+  and more remain (with **Top N** on, or when those 500 hold fewer finished
+  sets than **Max ticker items**), the control page's status line carries a
+  notice, and the strip shows the newest. A poll that stops early because it
+  has enough says nothing. Before, the older sets were dropped with no word.
 - **Top N above 8 on start.gg now has the standings it needs.** The first page
   asks for as many standings as **Top N** (at least 8, at most 100). Raising
   **Top N** above what the last poll asked for fetches the event again at once.
@@ -186,7 +202,8 @@ the script for each loop. See `docs/THEMING.md`.
 - **A font that loads late no longer leaves a gap or a jump** at the wrap: the
   strip is measured again when a font arrives or the strip changes width.
 - **The logo is not asked for again on every update.** A logo that fails to
-  load hides the left cap; it is tried again after a minute.
+  load hides the left cap; an update that comes a minute or more after the
+  failure tries it again.
 - **A long right cap stops at 40% of the strip** and ends in "…". Change the
   share with `--ticker-cap-max`.
 - A finished match with no scores and no winner reads "P1 vs P2", not a bare
@@ -221,7 +238,9 @@ the script for each loop. See `docs/THEMING.md`.
   look.
 - In real time the place kept by the fade can be off by one frame of crawl.
 - The copy of the ticker in the NFC Broadcast kit is unchanged by this release.
-- The overlay with a refused `?sbport=` still has no check of its own.
+- The overlay with a refused `?sbport=` was checked only in the headless
+  browser (verify:render: it dials nothing, is marked offline and keeps its
+  "waiting for results…" line), not in OBS.
 - The suites ran on Node 22, not Node 20.
 
 ## [1.0.26] — 2026-11-26
@@ -259,8 +278,9 @@ from 1 to 65535 used to fall back to 8080 and now connects to nothing.
 ### Changed
 
 - **A bad `?sbport=` connects to nothing.** The control page says "The port in
-  this page's address was refused"; the overlay stays blank. Fix the number
-  and reload.
+  this page's address was refused"; the overlay stays dimmed on its "waiting
+  for results…" line, as a newly loaded overlay does while Streamer.bot is
+  offline. Fix the number and reload.
 - The control page says when `panel-core.js` did not load at all (its dot is
   red, not green), and when OBS or the browser kept an older copy of it.
 - The control page says when an action is in Streamer.bot's Default queue and
@@ -324,8 +344,9 @@ writes a `config.log` (and later a `config.old.log`) beside `config.json`.
   save overwrote it. Now the sidecar notices the edit at its next save, stops
   saving until you restart it, and the control page says so.
 - **A key from an environment variable is never written into `config.json`.**
-- **API keys no longer appear in errors, the status or the log.** A key the
-  sidecar knows is replaced by a label such as `[start.gg key]`. This includes a
+- **API keys no longer appear in errors, the status or the sidecar's log
+  (`config.log`).** A key the sidecar knows is replaced by a label such as
+  `[start.gg key]`. This includes a
   key pasted by mistake into the end-cap text, the logo address or the message,
   which would otherwise show on the stream.
 - **A crash leaves its reason behind.** The last line of `config.log` says why

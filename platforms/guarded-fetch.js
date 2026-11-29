@@ -8,10 +8,19 @@
 //     Node 20.
 //   • reads the body itself, capped at MAX_RESPONSE_BYTES, and hands back the text.
 //   • reads Retry-After on a 429 or 503, as seconds or an HTTP date.
+//   • follows a redirect itself (fetch is told not to), under the same timer, and only on
+//     the same site (finding 11 of the Sprint 12 review, the owner's ruling of 2026-11-28):
+//     only for a GET, only to an https address, only to the host first asked or another
+//     inside that host's own domain in PLATFORM_DOMAINS, and at most MAX_REDIRECTS times.
+//     Any other redirect fails, and the address it points to is never asked. Authorization,
+//     Proxy-Authorization and Cookie go on to the next hop only within one origin, as
+//     fetch's own follow does.
 // Every error it throws is in its own fixed words and names the host (and the limit,
 // for a limit), never the address or a header's value: the Challonge key travels in the
 // query string, the start.gg key and the StreamElements token in a header, and the error
-// reaches the status every page shows. undici's own error text is never passed on.
+// reaches the status every page shows. undici's own error text is never passed on. A
+// refused redirect names the host that sent it and the host it pointed to, never either
+// address.
 //
 // It is not a platform: platforms/index.js does not list it. The verify suite checks
 // that no bare fetch( is left anywhere else in the sidecar or the adapters.
@@ -27,6 +36,18 @@ export const REQUEST_TIMEOUT_MS = 10000;
 // and row 8.2 checks recorded pages against this figure). 16 MB leaves several times
 // that, and bounds what a broken or hostile server can make the sidecar hold.
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+// The most redirects one request follows (the owner's ruling of 2026-11-28).
+export const MAX_REDIRECTS = 5;
+// The sites Zipper reads, each by its own domain. A redirect may go to the host first
+// asked, or, when that host is inside one of these, to another host inside the same one
+// (www.challonge.com from challonge.com, start.gg from www.start.gg). A host inside none of
+// them (a test server) may be sent on only to itself. A platform added later that is not
+// listed here is held to its own host.
+export const PLATFORM_DOMAINS = ['challonge.com', 'start.gg', 'matcherino.com', 'streamelements.com'];
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// What fetch's own follow drops on a hop to another origin.
+const CROSS_ORIGIN_DROPPED = new Set(['authorization', 'proxy-authorization', 'cookie']);
 
 let version = 'unknown';
 try {
@@ -87,10 +108,42 @@ export function statusError(message, res) {
   return err;
 }
 
+// Whether a hostname may be reached by a redirect from a request that began at `first`
+// (also a hostname): the same one, or another inside the PLATFORM_DOMAINS entry `first` is
+// inside (the domain itself included).
+function sameSite(first, hostname) {
+  if (hostname === first) return true;
+  const domain = PLATFORM_DOMAINS.find((d) => first === d || first.endsWith(`.${d}`));
+  return !!domain && (hostname === domain || hostname.endsWith(`.${domain}`));
+}
+
+// The decision at one redirect (finding 11). `firstUrl` is the address the request began
+// with, `fromUrl` the one that answered with the redirect, `location` its Location header
+// (resolved against fromUrl). Returns { url, host }: url is the address to ask next, or
+// null when the redirect is refused (anything but a GET, an address that is not https, a
+// host off the site); host is the host it points to ('' for an address with none, null for
+// one that cannot be read), for the error's words.
+export function redirectTarget(firstUrl, fromUrl, method, location) {
+  let to = null;
+  try { to = new URL(String(location ?? ''), fromUrl); } catch { to = null; }
+  let first = null;
+  try { first = new URL(firstUrl).hostname; } catch { first = null; }
+  const ok = String(method || 'GET').toUpperCase() === 'GET' && !!to && to.protocol === 'https:' && !!first && sameSite(first, to.hostname);
+  return { url: ok ? to.href : null, host: to ? to.host : null };
+}
+
+// The headers for a hop to another origin: the same, without the credentials.
+function withoutCredentials(headers) {
+  const entries = headers instanceof Headers ? [...headers.entries()] : Array.isArray(headers) ? headers : Object.entries(headers || {});
+  return Object.fromEntries(entries.filter(([k]) => !CROSS_ORIGIN_DROPPED.has(String(k).toLowerCase())));
+}
+
 // fetch, with the limits above. Resolves with
 //   { host, status, ok, statusText, headers, text, json(), retryAfterMs }
 // once the whole body is in. An answer that is not ok is returned too, for the adapter
 // to word: its body serves only as detail, so past the cap it is cut rather than failed.
+// `host` is the host first asked, and so is the host every limit's error names, after a
+// redirect too.
 export async function guardedFetch(url, { method = 'GET', headers, body, signal } = {}) {
   let host;
   try { host = new URL(url).host; }
@@ -118,13 +171,26 @@ export async function guardedFetch(url, { method = 'GET', headers, body, signal 
     return new Error(`${host}: the request failed${code ? ` (${code})` : ''}`);
   };
   const tooBig = () => new Error(`${host} sent more than ${megabytes(MAX_RESPONSE_BYTES)}`);
+  // A redirect that is not followed: the host that sent it and the host it points to.
+  const refusedRedirect = (from, to) => new Error(`${from} sent the request on to ${to || 'an address that names no host'}; Zipper follows a redirect only for a GET, only to https on the same site, and at most ${MAX_REDIRECTS} times`);
   // Ends the connection without leaving a reason behind.
   const drop = () => { if (!why) why = 'done'; ac.abort(); };
 
   try {
     let res;
-    try { res = await fetch(url, { method, headers, body, signal: ac.signal }); }
-    catch (err) { throw failed(err); }
+    let current = url;
+    let hopHeaders = headers;
+    for (let hops = 0; ; hops++) {
+      try { res = await fetch(current, { method, headers: hopHeaders, body, signal: ac.signal, redirect: 'manual' }); }
+      catch (err) { throw failed(err); }
+      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get('location') : null;
+      if (location === null) break; // an answer (a 3xx with no Location included, as before)
+      const next = redirectTarget(url, current, method, location);
+      try { res.body?.cancel().catch(() => {}); } catch { /* the hop's body is not wanted */ }
+      if (next.url === null || hops >= MAX_REDIRECTS) throw refusedRedirect(new URL(current).host, next.host);
+      if (new URL(next.url).origin !== new URL(current).origin) hopHeaders = withoutCredentials(hopHeaders);
+      current = next.url;
+    }
 
     const declared = Number(res.headers.get('content-length'));
     if (res.ok && Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) { drop(); throw tooBig(); }

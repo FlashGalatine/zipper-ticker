@@ -1,6 +1,6 @@
 @echo off
 rem Zipper sidecar launcher — installs deps on first run, then starts the poller.
-rem Requires Node >= 20 and Streamer.bot running with its WebSocket Server on :8080.
+rem Requires Node >= 20 and Streamer.bot's WebSocket Server on :8080 (authentication off); the sidecar starts without it and retries every 3 s.
 setlocal
 cd /d "%~dp0"
 rem Stop before npm or the sidecar runs when Node is missing or older than 20.
