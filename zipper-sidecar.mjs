@@ -5,21 +5,28 @@
 //   outbound  on change (or first poll) → DoAction "Ticker Push" with the
 //             pre-serialized `tickerPayload` (docs/PROTOCOL.md); the C# action
 //             persists it to the `ticker.payload` global and broadcasts it.
-//             After every poll → a ticker:status snapshot for the control page.
+//             After every poll and every command, on each connect to Streamer.bot, and
+//             when actionNotice changes or a config.json save fails, saves again or
+//             stops after a hand edit → a ticker:status snapshot for the control page.
 //             Status is ephemeral and must not clobber the persisted update
 //             payload, so it rides the "Ticker Command" relay as the reserved
 //             command "__status" (value = status JSON); the control page
-//             unwraps it and the sidecar ignores its own echo. No third SB
-//             action needed.
+//             unwraps it and the sidecar ignores its own echo. The status needs no
+//             Streamer.bot action of its own.
 //             Every DoAction goes through one send queue (see "send queue"): one in
 //             flight, the next once its reply and its own broadcast are both in, or
 //             after 800 ms; a send's outcome waits for its reply up to 5 s. When the
 //             newest push is not queued it is owed, and the current payload is pushed
 //             when the sidecar next connects (ZIP-09), or, while it stays connected, again
 //             30 s later and on the control page's next status request.
-//   inbound   subscribes to General.Custom and consumes
-//             { type:'ticker:command', command, value } broadcasts emitted by
-//             the control page via the "Ticker Command" action.
+//   inbound   subscribes to General.Custom and dispatches the
+//             { type:'ticker:command', command, value } broadcasts that the "Ticker
+//             Command" action relays from the control page, a Stream Deck or chat (the
+//             Ticker Command from 1.0.32 relays only start, stop, pollNow, status and
+//             setTopN from chat). "__status" is ignored in any casing, and so is a
+//             broadcast whose command or value cannot be read as text (logged). While
+//             one of its sends is in flight, the send queue takes that send's own
+//             echo, or any ticker:error, as the end of its run.
 //
 // Commands: setUrl, start, stop, pollNow, setInterval, setCaps, setCapsText,
 //           setCapsLogo, setOptions, setMaxItems, setTopN, setMessage,
@@ -38,8 +45,9 @@
 // pushes the final payload and then stops polling; one that comes back
 // `upcoming` checks again every 15 minutes (or at the poll interval, if that is
 // longer) until the platform's advertised start time, so a bracket started early
-// is picked up (slow re-check when it has no start time), and resumes normal
-// polling once the event goes live.
+// is picked up (with no usable start time it re-checks every 5 minutes, or at the
+// poll interval if that is longer), and resumes normal polling once the event goes
+// live.
 //
 // The poll loop (see "Poll loop" below): one poll at a time, 45 s at most for a
 // poll and 10 s for each request in it (platforms/guarded-fetch.js), at least
@@ -63,13 +71,16 @@
 // config.json has none, and never saved to it. A key that is not printable ASCII (a
 // space or a line break inside it) is not used, and configWarning names it. A key
 // the sidecar knows (8 characters or more) is replaced by a label such as
-// [start.gg key] in the status's errors, notices and url, and in the log. It is
-// replaced in the caps text, the caps logo and the message text too, in the status and
-// in every ticker:update the sidecar pushes. config.json keeps what was typed.
+// [start.gg key] in the status's errors, notices and url, in the tournament url of every
+// ticker:update it pushes, and in the log. It is replaced in the caps text, the caps logo
+// and the message text too, in the status and in every ticker:update the sidecar pushes.
+// config.json keeps what was typed.
 //
 // Log: every line also goes to config.log beside config.json (named after the config
-// file), which the running sidecar moves to config.old.log once it passes 1 MB. A
-// crash is logged there too, and the sidecar then exits with code 1.
+// file), which the running sidecar moves to config.old.log once it passes 1 MB (or, while
+// config.old.log cannot be replaced, cuts to its newest 0.5 MB, saying so once). A
+// crash is logged there too, and the sidecar then exits with code 1. A line break or
+// other control character in a line is written as a space, so each entry is one line.
 //
 // Test hook: a tournament URL of the form "stub:<path-to-json>" loads a
 // normalized platform result from that file instead of the network — used by
@@ -83,7 +94,8 @@
 // poll fail as a rate-limited site would (see stubFailure).
 //
 // Run:  start-zipper.bat  ·  npm run sidecar
-// Env:  SB_WS_URL (default ws://127.0.0.1:8080/) · ZIPPER_GUARD_PORT (7496)
+// Env:  SB_WS_URL (default ws://127.0.0.1:8080/), or SB_WS_PORT for ws://127.0.0.1:<port>/
+//       when SB_WS_URL is not set · ZIPPER_GUARD_PORT (7496)
 //       ZIPPER_CONFIG (config file path override)
 //       ZIPPER_ALLOW_STUB=1 (tests only: turns on stub: URLs and, in a stub file, the
 //       test keys stubHoldFile, stubHoldIgnoresAbort and stubFail, and lets the test
@@ -98,7 +110,7 @@
 //       StreamElements requests at another address)
 
 import { readFile, writeFile, rename, rm, open } from 'node:fs/promises';
-import { existsSync, appendFileSync, statSync, renameSync } from 'node:fs';
+import { existsSync, appendFileSync, statSync, renameSync, unlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve, relative, isAbsolute, dirname, basename, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,11 +126,13 @@ const TMP_PATH = `${CONFIG_PATH}.tmp`;
 // The log file (row 5.2): beside the config file and named after it (config.json →
 // config.log), so the tests' sidecars, each with a config of its own, never share one.
 // Past LOG_MAX_BYTES the running sidecar moves it to config.old.log, replacing the one
-// before, and starts it again.
+// before, and starts it again. When config.old.log cannot be replaced (another program has
+// it open), config.log keeps only its newest LOG_KEEP_BYTES instead (see trimLog).
 const LOG_BASE = CONFIG_PATH.replace(/\.json$/i, '');
 const LOG_PATH = `${LOG_BASE}.log`;
 const LOG_OLD_PATH = `${LOG_BASE}.old.log`;
 const LOG_MAX_BYTES = 1024 * 1024;
+const LOG_KEEP_BYTES = LOG_MAX_BYTES / 2;
 const SB_WS_URL = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
 // Single-instance guard: a second launch (double-click + SB action) exits
 // cleanly instead of double-polling. Greenroom holds 7495; Zipper takes 7496.
@@ -179,6 +193,13 @@ const COMMAND_NAME_MAX = 40;
 // An adapter's notice is fixed words well under it; a stub: file can carry anything.
 const POLL_NOTICE_MAX = 200;
 const LOGO_MAX = 500;
+// The longest tournament URL kept (finding 33 of the Sprint 12 review, the owner's ruling of
+// 2026-11-28); a real Challonge or start.gg address is well under 200 characters. A longer
+// setUrl is refused, the URL set staying, and one in config.json is dropped as it loads.
+// Neither message quotes the value.
+const URL_MAX = 2048;
+const URL_TOO_LONG_MESSAGE = `Tournament URL not changed: it is longer than ${URL_MAX} characters`;
+const URL_DROPPED_MESSAGE = `config.json: the saved tournament URL was dropped (it is longer than ${URL_MAX} characters)`;
 // What a relative logo is resolved against to check it: the overlay's address on
 // Streamer.bot's HTTP server. Only its host matters (a relative logo must stay on it).
 const OVERLAY_BASE = 'http://127.0.0.1:7474/zipper-overlay/';
@@ -250,6 +271,10 @@ let config = {
   // The StreamElements key each metric's value was last read from (persisted), so a subs
   // reading from the other key is recorded silently instead of taken as a drop (ZIP-16).
   milestoneKeys: {},
+  // The step each metric's threshold was reached under (persisted), so the first reading
+  // after the step is changed is recorded silently too (finding 6 of the Sprint 12 review).
+  // A metric switched off (step 0) keeps its entry.
+  milestoneSteps: {},
   // Auto-scheduling: stop polling when the event completes; while it hasn't started,
   // check only every 15 minutes (or at the interval, if longer) until the platform's
   // start time instead of burning API calls.
@@ -282,6 +307,11 @@ let lastRaw = null;
 // `status` command (ZIP-09). A later queued push clears it.
 let pushOwed = false;
 let pushRetryTimer = null;
+// False from each push until the newest push's outcome comes (up to SEND_OUTCOME_MS after
+// it is sent, or at once when the socket closes). While it is false that push is still on
+// its way, carrying the whole payload, so an owed push is not paid again on top of it
+// (payOwedPush): a status or the retry timer then sends nothing.
+let pushSettled = true;
 let platformName = null;
 let eventState = null; // last fetched tournament state (upcoming/in_progress/completed)
 let eventStartAt = null; // platform's advertised start time (ISO), when it has one
@@ -305,6 +335,7 @@ const retryHolds = new Map();
 let sbWs = null;
 let sbReconnectTimer = null;
 let sbMsgId = 0;
+let sbAddressError = ''; // why ws last refused SB_WS_URL (connectSb), so it is logged once
 
 // ── Config ────────────────────────────────────────────────────────────────────
 //
@@ -655,37 +686,47 @@ function adoptConfig(parsed) {
     logo = '';
     warnConfig('logo', LOGO_DROPPED_MESSAGE);
   }
+  // A saved tournament URL longer than a setUrl may set is dropped the same way (finding 33).
+  let tournamentUrl = strOrNull(parsed.tournamentUrl);
+  if (tournamentUrl && tournamentUrl.length > URL_MAX) {
+    tournamentUrl = null;
+    warnConfig('url', URL_DROPPED_MESSAGE);
+  }
   config = {
     // The keys as config.json holds them, written back as they are: a key from the
     // environment never lands in the file (ZIP-21), and a refused one is never deleted
     // from it (row 5.3).
     challongeApiKey: parsed.challongeApiKey ?? null,
     startggApiKey: parsed.startggApiKey ?? null,
-    tournamentUrl: strOrNull(parsed.tournamentUrl),
-    pollIntervalMs: clampInt(parsed.pollIntervalMs, MIN_INTERVAL_MS, 3600000, 30000),
-    maxItems: clampInt(parsed.maxItems, 1, 100, 20),
-    topN: clampInt(parsed.topN, 0, 100, 0),
+    tournamentUrl,
+    // Each number through configInt: null or a blank string takes the default (finding 3).
+    pollIntervalMs: configInt(parsed.pollIntervalMs, MIN_INTERVAL_MS, 3600000, 30000),
+    maxItems: configInt(parsed.maxItems, 1, 100, 20),
+    topN: configInt(parsed.topN, 0, 100, 0),
     caps: {
-      text: String(parsed.caps?.text ?? '').slice(0, 120),
+      text: textOf(parsed.caps?.text).slice(0, 120),
       logo,
     },
     message: {
       enabled: !!parsed.message?.enabled,
-      text: String(parsed.message?.text ?? '').slice(0, MESSAGE_MAX_CHARS),
+      text: textOf(parsed.message?.text).slice(0, MESSAGE_MAX_CHARS),
     },
     streamElements: {
       jwtToken: parsed.streamElements?.jwtToken ?? null,
-      pollSeconds: clampInt(parsed.streamElements?.pollSeconds, 5, 3600, 60),
+      pollSeconds: configInt(parsed.streamElements?.pollSeconds, 5, 3600, 60),
     },
     milestones: {
-      followers: clampInt(parsed.milestones?.followers, 0, 1000000, 0),
-      subs: clampInt(parsed.milestones?.subs, 0, 1000000, 0),
-      tips: clampInt(parsed.milestones?.tips, 0, 1000000, 0),
-      cheers: clampInt(parsed.milestones?.cheers, 0, 1000000, 0),
+      followers: configInt(parsed.milestones?.followers, 0, 1000000, 0),
+      subs: configInt(parsed.milestones?.subs, 0, 1000000, 0),
+      tips: configInt(parsed.milestones?.tips, 0, 1000000, 0),
+      cheers: configInt(parsed.milestones?.cheers, 0, 1000000, 0),
     },
     milestoneState: (parsed.milestoneState && typeof parsed.milestoneState === 'object') ? { ...parsed.milestoneState } : {},
     milestoneKeys: Object.fromEntries(Object.entries((parsed.milestoneKeys && typeof parsed.milestoneKeys === 'object') ? parsed.milestoneKeys : {})
       .filter(([, k]) => typeof k === 'string')),
+    // Only numbers are kept: anything else is no step saved, as in a file from before them.
+    milestoneSteps: Object.fromEntries(Object.entries((parsed.milestoneSteps && typeof parsed.milestoneSteps === 'object') ? parsed.milestoneSteps : {})
+      .filter(([, s]) => typeof s === 'number' && Number.isFinite(s))),
     autoSchedule: parsed.autoSchedule === undefined ? true : !!parsed.autoSchedule,
     autoStart: !!parsed.autoStart,
   };
@@ -815,15 +856,36 @@ function editedSince() {
   return now.size !== configStamp.size || now.mtimeMs !== configStamp.mtimeMs;
 }
 
+// A value as text, or '' when it cannot be read as text. JSON can carry an object whose own
+// toString (and valueOf) is not a function, such as {"toString":1}, from a command's value
+// or a hand-edited config.json, and String() throws on it; such a value reads as nothing.
+function textOf(v) {
+  try { return String(v ?? ''); } catch { return ''; }
+}
+
 function strOrNull(v) {
-  const s = v == null ? '' : String(v).trim();
+  const s = textOf(v).trim();
   return s || null;
 }
 
+// A value that cannot be read as a number, {"toString":1} included (Number() throws on it),
+// gives the fallback: the setting is kept.
 function clampInt(v, min, max, fallback) {
-  const n = Math.round(Number(v));
+  let n;
+  try { n = Math.round(Number(v)); } catch { return fallback; }
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
+}
+
+// A number in config.json, as the config loader (adoptConfig) reads it (finding 3 of the
+// Sprint 12 review, the owner's ruling of 2026-11-28): a null, or a string that is empty or
+// only white space, is no number set, so it takes the default, as a missing one does (a hand
+// edit that writes null means "not set", as config.example.json uses it). Anything else reads
+// as clampInt reads it, false and [] as 0 included. A command's value goes to clampInt
+// itself, where a JSON null in setOptions still reads as 0 (docs/PROTOCOL.md).
+function configInt(v, min, max, fallback) {
+  const unset = v === null || (typeof v === 'string' && v.trim() === '');
+  return clampInt(unset ? undefined : v, min, max, fallback);
 }
 
 // The logo (ZIP-01), on every way in: setCapsLogo, setCaps and config.json. Returns the
@@ -835,9 +897,11 @@ function clampInt(v, min, max, fallback) {
 // a network share). The URL parser drops tabs and newlines, so their variants resolve
 // the same way and are refused too.
 function checkLogo(v) {
-  const s = String(v ?? '').trim().slice(0, LOGO_MAX);
-  if (!s) return '';
+  // Read inside the try: a value that cannot be read as text is refused like any other bad
+  // logo (from config.json it is dropped, with configWarning saying so).
   try {
+    const s = String(v ?? '').trim().slice(0, LOGO_MAX);
+    if (!s) return '';
     if (/^https?:/i.test(s)) {
       const u = new URL(s);
       return u.protocol === 'http:' || u.protocol === 'https:' ? s : null;
@@ -855,10 +919,10 @@ function parseJson(v) {
 }
 
 // Booleans arrive as JSON true/false from the control page, but as words from
-// a Stream Deck (setMessageEnabled on).
+// a Stream Deck (setMessageEnabled on). A value that cannot be read as text reads as off.
 function truthy(v) {
   if (typeof v === 'boolean') return v;
-  const s = String(v ?? '').trim().toLowerCase();
+  const s = textOf(v).trim().toLowerCase();
   return s === 'true' || s === 'on' || s === '1' || s === 'yes';
 }
 
@@ -994,10 +1058,11 @@ function nextDelay() {
 // of the last poll, and whether that is auto-scheduling's wait for the event's start.
 // Auto-scheduling spends API calls only while the event is running: upcoming → wait for
 // the platform's start time, checking again at least every UPCOMING_WAIT_CAP_MS (15 min,
-// or the interval when that is longer) so a bracket started early is picked up (a slow
-// re-check when it has no start time), so polling resumes by itself once the event goes
-// live. Errors keep the normal backoff, since a failed fetch says nothing about the event
-// state. (A completed event stops polling outright: see afterPoll.)
+// or the interval when that is longer) so a bracket started early is picked up (with no
+// usable start time, every 5 minutes, or the interval when that is longer), so polling
+// resumes by itself once the event goes live. Errors keep the normal backoff, since a
+// failed fetch says nothing about the event state. (A completed event stops polling
+// outright: see afterPoll.)
 function nextRegularPoll() {
   const now = monoNow();
   const from = lastPollEndedAt ?? now;
@@ -1028,8 +1093,12 @@ function scheduleRegular() {
 
 // After a poll that was not thrown away: a completed event stops polling outright (the
 // final payload just pushed stays on screen); otherwise the next regular poll is armed.
+// A stop that came while the poll ran has turned polling off already: the streamer stopped
+// it, not the scheduler, so a completed result does not count as an auto-stop (auto.stopped
+// stays null), and nothing is armed.
 function afterPoll() {
   waitingUntil = null;
+  if (!polling) return;
   if (config.autoSchedule && !consecutiveErrors && eventState === 'completed') {
     polling = false;
     autoStopped = 'completed';
@@ -1067,13 +1136,16 @@ async function pollOnce({ oneOff = false } = {}) {
       log('a poll of the previous tournament URL came back after setUrl; its result is thrown away');
     } else {
       platformName = platform;
-      consecutiveErrors = 0;
-      lastError = '';
       lastPollAt = new Date().toISOString();
       if (platform) retryHolds.delete(platform);
       eventState = result.state || 'in_progress';
       eventStartAt = strOrNull(result.startAt);
       const payload = buildPayload(result, url, platform);
+      // The error count and lastError are cleared only once the result has built: one that
+      // cannot be built fails the poll (row 4.3), and counts in the backoff as any failure
+      // does, so it neither stops the backoff growing nor drops one already grown.
+      consecutiveErrors = 0;
+      lastError = '';
       // Kept only once it has built: a result that cannot be built fails the poll, and an
       // option change then rebuilds from the last one that could (row 4.3).
       lastRaw = { result, gen, url, platform, ...fetchedWith };
@@ -1503,22 +1575,28 @@ const milestoneLogged = new Map();
 // ── milestone rule: BEGIN (verify.mjs runs this block on its own, in-process) ──
 // What one StreamElements reading does to a metric's saved threshold (ZIP-16). `saved` is
 // the threshold saved for the metric (not a number before its first sighting), `savedKey`
-// the StreamElements key that was read from, `value` and `key` the reading, `step` the
-// metric's step. Returns { record } to save a new threshold silently, { announce } for a
-// milestone to announce (its threshold is saved only once the announcement is queued), or
-// nothing to do ({}).
+// the StreamElements key that was read from, `savedStep` the step saved beside it
+// (undefined in a config.json from before steps were saved), `value` and `key` the reading,
+// `step` the metric's step. Returns { record } to save a new threshold silently,
+// { announce } for a milestone to announce (its threshold is saved only once the
+// announcement is queued), or nothing to do ({}).
 //   • A first sighting, or a reading from another key than the saved one's (the subs
 //     reader takes subscriber-total, or subscriber-count when that is missing), is
 //     recorded silently: configuring Zipper mid-stream announces nothing, and a switch of
 //     key is not taken as a drop.
+//   • So is a reading under another step than the saved one (finding 6 of the Sprint 12
+//     review, the owner's ruling of 2026-11-28): a step changed in config.json starts again
+//     from where the counter stands, so a lowered step never announces a milestone that
+//     counts only because of the change. A metric switched off and on with the same step
+//     keeps its step, so it catches up as after any time the sidecar was not running.
 //   • A fall to 0, or to more than one step below the saved threshold, is a reset (a new
 //     session): it is recorded silently, and milestones above it are announced again as
 //     the counter climbs back. A dip of a step or less never resets, so an unfollow and a
 //     refollow within one step, or a sub that lapses and renews, never repeat a milestone.
 //   • A threshold above the saved one is announced.
-function milestoneStep({ saved, savedKey, value, key, step }) {
+function milestoneStep({ saved, savedKey, savedStep, value, key, step }) {
   const threshold = Math.max(0, Math.floor(value / step) * step);
-  if (!Number.isFinite(saved) || (savedKey !== undefined && savedKey !== key)) return { record: threshold };
+  if (!Number.isFinite(saved) || (savedKey !== undefined && savedKey !== key) || (savedStep !== undefined && savedStep !== step)) return { record: threshold };
   if (value <= 0 || value < saved - step) return { record: threshold };
   if (threshold > saved) return { announce: threshold };
   return {};
@@ -1597,8 +1675,10 @@ async function pollSe(channel) {
     }
     if (value == null) continue;
     const saved = config.milestoneState[metric];
-    const next = milestoneStep({ saved, savedKey: config.milestoneKeys[metric], value, key, step });
+    const next = milestoneStep({ saved, savedKey: config.milestoneKeys[metric], savedStep: config.milestoneSteps[metric], value, key, step });
     if (config.milestoneKeys[metric] !== key) { config.milestoneKeys[metric] = key; stateChanged = true; }
+    // The step goes beside the threshold on every reading, as the key does (finding 6).
+    if (config.milestoneSteps[metric] !== step) { config.milestoneSteps[metric] = step; stateChanged = true; }
     if (next.record !== undefined && next.record !== saved) {
       config.milestoneState[metric] = next.record;
       stateChanged = true;
@@ -1873,12 +1953,29 @@ function connectSb() {
       if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
       if (!d || typeof d !== 'object') return;
       sendQueue.broadcast(d); // the end of the run of the send in flight, if it is its own
-      // Echo-loop guard: this client also hears its own ticker:update /
-      // ticker:status broadcasts. Consume ONLY the command channel.
+      // Only ticker:command is consumed. This drops the sidecar's own ticker:update and
+      // ticker:announce broadcasts. Its status comes back as ticker:command "__status",
+      // passes this filter, and is dropped first thing in dispatch(). That __status check
+      // is the echo-loop guard.
       if (d.type !== 'ticker:command') return;
-      dispatch(String(d.command ?? ''), String(d.value ?? ''));
+      // A command or value that cannot be read as text (an object whose own toString is
+      // not a function, such as {"toString":1}, from a crafted Ticker Push payload or its
+      // replay at a page's connect) is dropped with a fixed line, quoting nothing it holds.
+      let command, value;
+      try { command = String(d.command ?? ''); value = String(d.value ?? ''); }
+      catch { log('a ticker:command was ignored: its command or value cannot be read as text'); return; }
+      dispatch(command, value);
     });
-  } catch {
+  } catch (err) {
+    // An address ws cannot use throws here, before any socket is made: SB_WS_PORT with a
+    // port out of range or a trailing space, SB_WS_URL with a #fragment or no ws:// (row
+    // 5.2 asks that a hidden launch's log say why it does not connect). SB_WS_URL never
+    // changes, so every retry fails the same way: the reason is logged once, not every 3 s.
+    const why = err?.message || 'unknown error';
+    if (why !== sbAddressError) {
+      sbAddressError = why;
+      log(`Streamer.bot's address ${SB_WS_URL} cannot be used (${why}): check SB_WS_URL and SB_WS_PORT`);
+    }
     scheduleSbReconnect();
   }
 }
@@ -1905,10 +2002,12 @@ function scheduleSbReconnect() {
 let pushSeq = 0;
 function pushUpdate(payload) {
   const seq = ++pushSeq;
+  pushSettled = false;
   // Sent with every key in the caps and the message replaced by its label (R6); the
   // payload kept (lastPayload) stays as typed.
   sendJob('Ticker Push', 'push', { tickerPayload: JSON.stringify(shownPayload(payload)) }, pushMatch(payload.generatedAt)).then((outcome) => {
     if (seq !== pushSeq) return; // a newer push has been made: its outcome counts, not this one's
+    pushSettled = true;
     if (outcome === 'queued') {
       pushOwed = false;
       if (pushRetryTimer) { clearTimeout(pushRetryTimer); pushRetryTimer = null; }
@@ -1921,9 +2020,12 @@ function pushUpdate(payload) {
   });
 }
 
-// Pays an owed push now, if the socket is open (a closed one pays it on connect).
+// Pays an owed push now, if the socket is open (a closed one pays it on connect), and only
+// once: while the newest push still waits for its outcome (pushSettled false), that push is
+// the payment, so a status or the retry timer in that time sends nothing. If it then ends
+// any way but queued, the push stays owed and the retry timer is armed again (pushUpdate).
 function payOwedPush() {
-  if (pushOwed && lastPayload && sbWs && sbWs.readyState === WebSocket.OPEN) pushCurrent();
+  if (pushOwed && pushSettled && lastPayload && sbWs && sbWs.readyState === WebSocket.OPEN) pushCurrent();
 }
 
 // A milestone announcement. Resolves with the send's outcome (see the send queue).
@@ -1950,14 +2052,19 @@ function statusSnapshot(seq) {
     url: shownUrl(config.tournamentUrl), // a key in it redacted (row 5.3)
     platform: platformName,
     lastPollAt,
-    // When the next poll runs (ZIP-13): the interval, the backoff, a Retry-After or the
-    // minimum gap, whichever is latest; null while none is armed (polling off, or a poll
-    // in flight). Unlike auto.waitingUntil it does not mean the page should show WAITING.
+    // When the next poll runs (ZIP-13): the interval or the error backoff after the last
+    // poll, auto-scheduling's wait before an upcoming event, or at once for a command's
+    // request, each moved past the minimum gap and any Retry-After hold; null while none is
+    // armed (polling off, an auto-stop included, or a poll in flight). Unlike
+    // auto.waitingUntil it does not mean the page should show WAITING.
     nextPollAt: pollDueAt !== null ? wallTime(pollDueAt) : null,
     lastError,
     commandNotice,
-    // "Ticker Push not found" or "Ticker Announce not found", from the sidecar's own sends,
-    // until that action answers ok (row 4.2); "" otherwise.
+    // From an error reply to the sidecar's newest send to Ticker Push or Ticker Announce:
+    // "<action> not found" (its error says "was not found"), or "<action>: Streamer.bot
+    // answered with an error (<its text, cut to 200 characters>)", until a reply to that
+    // action's newest send is ok (row 4.2); both joined with " · " when both have one;
+    // "" otherwise. Ticker Command's errors are only logged.
     actionNotice: actionNotice(),
     // A config.json that did not load, a saved logo dropped, a refused key, saves stopped
     // after a hand edit, or a failed write (rows 5.1 to 5.4); "" otherwise. A good poll
@@ -2007,9 +2114,13 @@ const COMMANDS = new Map([
 ].map((name) => [name.toLowerCase(), name]));
 
 // A command name as the log and commandNotice show it: cut to COMMAND_NAME_MAX
-// characters (whole characters, so an emoji is never split), never its value.
+// characters (whole characters, so an emoji is never split), never its value. Only its first
+// COMMAND_NAME_MAX * 2 + 1 code units are split into characters: they hold at least
+// COMMAND_NAME_MAX + 1 characters, which is all the cut needs to see, so a name of many MB
+// costs no more than a short one (splitting it whole took seconds and GBs). The caller
+// redacts the whole name first, never only this head.
 function shownName(name) {
-  const chars = Array.from(name);
+  const chars = Array.from(name.slice(0, COMMAND_NAME_MAX * 2 + 1));
   return chars.length > COMMAND_NAME_MAX ? chars.slice(0, COMMAND_NAME_MAX).join('') + '…' : name;
 }
 
@@ -2047,7 +2158,9 @@ function dispatch(command, value) {
       // past its "/admin" (decision 11 c).
       const url = strOrNull(normalizeInput(value));
       // A refused URL is no URL change: the old one, its platform and its state stay,
-      // nothing is saved, and no poll follows.
+      // nothing is saved, and no poll follows. One longer than URL_MAX is refused in fixed
+      // words that never quote it (finding 33).
+      if (url && url.length > URL_MAX) { refuse(URL_TOO_LONG_MESSAGE); return; }
       const refusal = url && url.startsWith('stub:') ? stubRefusal(url) : null;
       if (refusal) { refuse(refusal); return; }
       if (url === config.tournamentUrl) {
@@ -2151,8 +2264,9 @@ function dispatch(command, value) {
     // Batched setters — the control page sends ONE of these per button so it
     // never fires a burst of DoActions (Streamer.bot bleeds arguments between
     // action invocations that arrive within a few ms, which corrupted the caps
-    // text). Value is a JSON object. The per-field commands above stay for
-    // Stream Deck, where one action fires at a time.
+    // text). Value is a JSON object. The per-field commands above stay for a
+    // Stream Deck, where one action fires at a time, and setTopN for chat too (the one
+    // setter in Ticker Command's chat list).
     case 'setCaps': {
       const o = parseJson(value);
       if (o && typeof o === 'object') {
@@ -2237,9 +2351,15 @@ function dispatch(command, value) {
 // which a console in QuickEdit mode would freeze). It never throws: the log is a help,
 // never a reason to stop.
 let logTrims = false; // set once this instance holds the guard port, or runs without it
+// The control characters (U+0000 to U+001F, U+007F to U+009F) and the two Unicode line
+// breaks (U+2028, U+2029) a line may carry from a command's name or value, a site's error
+// text or a crash's stack. Each is written as a space, after the redaction, as
+// actions/ticker-command.cs's Clip does: nothing a line quotes can start a line of its own
+// in the log, and a crash's stack stays on its one line, the last (README).
+const LOG_BREAKS = /[\x00-\x1f\x7f-\x9f\u{2028}\u{2029}]/gu;
 function log(msg) {
   try {
-    const line = `[${new Date().toISOString()}] [zipper] ${redact(msg)}`;
+    const line = `[${new Date().toISOString()}] [zipper] ${redact(msg).replace(LOG_BREAKS, ' ')}`;
     try { console.log(line); } catch { /* no console */ }
     try { appendFileSync(LOG_PATH, `${line}\n`, 'utf-8'); } catch { /* no log file */ }
     if (logTrims) trimLog();
@@ -2249,14 +2369,54 @@ function log(msg) {
 // Only the instance that keeps running trims the log (row 5.2): at start, and after any
 // line that takes it past LOG_MAX_BYTES (while Streamer.bot is down a line is logged on
 // every reconnect). A second launch only adds its one line, the guard port's.
+// Finding 36 of the Sprint 12 review (the owner's ruling of 2026-11-28): on Windows the move
+// fails while another program has config.old.log open (or config.log, without letting it be
+// removed). The sidecar then removes config.old.log and tries the move again, which works
+// when the holder allows the removal (Git Bash's tail -f, a Node or .NET reader). If that
+// fails too, config.log keeps only its newest LOG_KEEP_BYTES, cut at a line, so it never
+// grows past LOG_MAX_BYTES, and one line says config.old.log could not be replaced: once
+// per stuck spell (logStuck), which the next move that goes through ends.
+let logStuck = false;
+const logStuckMessage = () => `${basename(LOG_OLD_PATH)} could not be replaced (another program may have it, or ${basename(LOG_PATH)}, open), so ${basename(LOG_PATH)} keeps only its newest ${LOG_KEEP_BYTES / 1048576} MB, its older lines dropped, until it can be (said once until then)`;
 function trimLog() {
   try {
     if (statSync(LOG_PATH).size <= LOG_MAX_BYTES) return;
-    renameSync(LOG_PATH, LOG_OLD_PATH);
   } catch {
     return;
   }
-  log(`the log passed ${LOG_MAX_BYTES / 1048576} MB: the lines before this one are in ${basename(LOG_OLD_PATH)}`);
+  if (moveLog()) {
+    logStuck = false;
+    log(`the log passed ${LOG_MAX_BYTES / 1048576} MB: the lines before this one are in ${basename(LOG_OLD_PATH)}`);
+    return;
+  }
+  if (!keepNewestLog()) return;
+  if (!logStuck) {
+    logStuck = true;
+    log(logStuckMessage());
+  }
+}
+
+// config.log moved over config.old.log; if that fails, config.old.log removed and the move
+// tried again. True once config.log has moved.
+function moveLog() {
+  try { renameSync(LOG_PATH, LOG_OLD_PATH); return true; } catch { /* config.old.log held, most often */ }
+  try { unlinkSync(LOG_OLD_PATH); } catch { /* held without letting it be removed */ }
+  try { renameSync(LOG_PATH, LOG_OLD_PATH); return true; } catch { return false; }
+}
+
+// config.log cut, in place, to its newest LOG_KEEP_BYTES, from the start of a line. True
+// once it is written.
+function keepNewestLog() {
+  try {
+    const buf = readFileSync(LOG_PATH);
+    const from = Math.max(0, buf.length - LOG_KEEP_BYTES);
+    // The line break at or after the byte before the cut: the kept text starts a line.
+    const nl = from === 0 ? -1 : buf.indexOf(0x0a, from - 1);
+    writeFileSync(LOG_PATH, from === 0 ? buf : nl < 0 ? Buffer.alloc(0) : buf.subarray(nl + 1));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The crash handlers (row 5.2): the error is logged, to the file too, and the sidecar exits

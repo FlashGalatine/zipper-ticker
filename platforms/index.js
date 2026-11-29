@@ -40,7 +40,9 @@
 //
 // Adding a new service: drop a module into this folder, import it here, add it
 // to PLATFORMS. No other code changes required. (guarded-fetch.js in this folder is
-// the request wrapper the platforms share, not a platform.)
+// the request wrapper the platforms share, not a platform. It follows a redirect only on
+// the same site: a new service whose hosts are not inside one of its PLATFORM_DOMAINS can
+// be sent on only to the host first asked, until its domain is added there.)
 
 import { tourneybot } from './tourneybot.js';
 import { matcherino } from './matcherino.js';
@@ -65,8 +67,9 @@ export function detectPlatform(input) {
 // body, so its URL box settles on the address the sidecar stores (verify.mjs checks the
 // two copies match).
 // Tally tests the address with /^[^\s\/]+\.[^\s\/]+(\/|$)/, which backtracks in
-// quadratic time on a long run of dots (40,000 of them take seconds, and the setUrl value
-// has no length cap). This gives the same answer in linear time: the text up to the first
+// quadratic time on a long run of dots (40,000 of them take seconds, and a setUrl value of
+// any length comes here: the sidecar refuses one longer than URL_MAX, 2048 characters, only
+// once this has given it https://). This gives the same answer in linear time: the text up to the first
 // space or slash ends the string or is followed by a slash, and holds a dot that is
 // neither its first nor its last character (verify.mjs compares the two on every short
 // string, and times a long one).

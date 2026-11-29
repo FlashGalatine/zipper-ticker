@@ -12,17 +12,23 @@
 //      SHA-256).
 //   2b. The fetch wrapper (platforms/guarded-fetch.js), in-process against a local
 //      server on an OS-assigned port: its timeout (shortened only with ZIPPER_ALLOW_STUB),
-//      size cap, Retry-After and error wording; each adapter's wiring to it (signal,
+//      size cap, Retry-After and error wording; its redirects (finding 11: followed only
+//      for a GET, to https on the same site, at most 5 times; the refused ones through the
+//      local server, the followed ones with a stand-in for fetch, and the rule itself,
+//      redirectTarget); each adapter's wiring to it (signal,
 //      429, User-Agent) against a
-//      stand-in for fetch; and a static check that no bare fetch( is left in the
-//      sidecar or an adapter.
+//      stand-in for fetch, and start.gg's wording of a 200 answer that is not JSON or is
+//      the JSON null, on both its paths; and a static check that no bare fetch( is left in
+//      the sidecar or an adapter.
 //   2c. Two blocks of the sidecar, in-process: its send queue (one DoAction in
 //      flight, released on its reply and its own broadcast, or after 800 ms; each
 //      job's outcome, settled by a reply that comes after the release, up to 5 s, and its
 //      edges at a close; what replaces what; whether a reply answers the newest send to
 //      its action; the id map's bound; a push's stamp matched as a time, in the forms
 //      Streamer.bot writes a date in) and the milestone rule (resets, the one-step
-//      boundary, a switch of StreamElements key).
+//      boundary, a switch of StreamElements key, a changed step); and three of its functions: clampInt and
+//      truthy given a value whose own toString is not a function, and shownName's cut
+//      (its answers on the edges, and a 32 MiB name in milliseconds).
 //   2d. panel-core in a vm context, with a stand-in WebSocket and timers moved on by
 //      hand (no real socket): ?sbport (ZIP-18; a refused one dials nothing and raises
 //      sb:connection with reason sbport-refused), its marker for pages (S2), a WebSocket
@@ -36,6 +42,14 @@
 //      announcement, error and test-hook sections; the README; THEMING (every --ticker-*
 //      variable in ticker.css, the URL params' limits in ticker.js); and the action
 //      headers. Files only: nothing is started.
+//   0b. The suite's own fence (tools/net-fence.cjs; Sprint 12 review, findings 26 and 27):
+//      its rules, that it is in place in this process, in a process it is preloaded into
+//      (nothing reaches a refused port, fetch to a host that is not this machine fails
+//      before any lookup, no listen on a refused port, the refused file is not written),
+//      and in every test sidecar; and startSidecar's refusal of a sidecar set up to use the
+//      repo's own config.json, the live guard port or another Streamer.bot.
+//   0c. verify-render's older panel-core.js is the 1.0.24 file kept in tools/fixtures (its
+//      git blob pinned), and no git history is read (finding 30).
 //   3. Mock-SB E2E: the REAL panel-core.js runs in a browser shim against the
 //      mock server — Subscribe (lowercase), sync-on-connect replay, live push, and
 //      the stamp rule (an update older than the newest is dropped, compared as dates,
@@ -60,7 +74,8 @@
 //      rest refused before the sidecar sees them; with the oldcs switch, the sidecar's
 //      own refusals), auto-scheduling (stop on completed / wait for start), a stub
 //      poll held open and released, every command in docs/PROTOCOL.md (as named
-//      there, and lower-cased), every range on the command path and the config path,
+//      there, and lower-cased), every range on the command path and the config path (a
+//      null or blank number in config.json taking the default, finding 3),
 //      and which commands it accepts: stub: URLs only with ZIPPER_ALLOW_STUB=1 and
 //      only inside the repo, the logo rule, the __status guard in any casing, and
 //      refusals reported in commandNotice; ZIPPER_PUSH_RETRY_MS and the poll loop's
@@ -68,10 +83,11 @@
 //      starts, and the 15 s gap in nextPollAt).
 //   6h. The poll loop (ZIP-02, ZIP-06, ZIP-13): a URL changed mid-poll, a stale
 //      failure, a result, failure or 429 that comes back after setUrl (a hold that
-//      ignores the abort), the poll's deadline, the backoff, Retry-After, the minimum gap
-//      between polls, re-timing by setInterval, setOptions and setAutoSchedule, the
-//      next poll time in the status, and a wall clock set back (a sidecar with
-//      tools/clock-step-preload.cjs).
+//      ignores the abort), the poll's deadline, the backoff (a result that cannot be built
+//      counted in it), Retry-After, the minimum gap between polls, re-timing by
+//      setInterval, setOptions and setAutoSchedule, a stop during a poll that brings back
+//      a completed event (no auto-stop), setOptions with a JSON null, the next poll time in
+//      the status, and a wall clock set back (a sidecar with tools/clock-step-preload.cjs).
 //   6i. What is pushed, and when (ZIP-09, ZIP-11, ZIP-14, ZIP-15, ZIP-22): each
 //      status's seq and its release on its own broadcast, setUrl's blank payload (a
 //      cleared URL too), cap and option changes from the last result (setOptions
@@ -82,8 +98,9 @@
 //      auto-stop), actionNotice and the reply logs, a slow Streamer.bot (the mock's delay
 //      switch: a late reply is queued, no reply in 5 s leaves the push owed, and only the
 //      newest push's outcome counts, and only its reply for the notice), and a push owed:
-//      paid across a reconnect (/mock/kick), on a status command, and by itself after the
-//      retry wait; a push in flight when the socket closes is settled at once.
+//      paid across a reconnect (/mock/kick), on a status command (once: not again by a
+//      status while that payment waits for its reply), and by itself after the retry wait;
+//      a push in flight when the socket closes is settled at once.
 //   6k. The adapters' results through the sidecar (ZIP-20; rows 8.3 and 8.4), with
 //      tools/fake-fetch-preload.cjs in place of fetch: pollNotice (set and cleared by a
 //      good poll, kept by a failed one, by a result that does not build, by a command and
@@ -107,7 +124,9 @@
 //      takes away; kept while config.json is refused, and named when whole), a burst of
 //      saves; a save that fails, and (Windows only) one onto a config.json another program
 //      holds or locks (a failed write in place keeps the temp file, which a restart then
-//      names); keys from the environment
+//      names; a hand edit made once the save has tried its first rename, which
+//      tools/rename-log-preload.cjs notes, is caught by the look after the renames); keys
+//      from the environment
 //      used but never saved; keys that are not printable ASCII (a lone surrogate
 //      included) refused, and not replaced by the environment's; every key, from
 //      config.json or the environment, redacted from lastError, pollNotice, the status, the pushed
@@ -117,14 +136,23 @@
 //      through the real adapter, with tools/fake-fetch-preload.cjs in place of fetch, so
 //      nothing leaves the machine); the crash handlers, installed first
 //      (tools/crash-preload.cjs); the log file, who trims it, and a second launch's one
-//      line; a hand edit, or a deleted config.json, while the sidecar runs;
-//      ZIPPER_SE_BASE honoured only with ZIPPER_ALLOW_STUB; and the poll loop's test
-//      settings ignored without it (a request that never answers is still waited for).
-//      Each sidecar there has its own
+//      line; a config.old.log that cannot be replaced (finding 36: removed and the move
+//      tried again, or the newest half of config.log kept, said once per spell;
+//      tools/log-stuck-preload.cjs, and on Windows a real handle on it); a tournament URL
+//      over 2048 characters, saved in config.json or sent by setUrl (finding 33); a hand
+//      edit, or a deleted config.json, while the sidecar runs;
+//      ZIPPER_SE_BASE honoured only with ZIPPER_ALLOW_STUB; the poll loop's test
+//      settings ignored without it (a request that never answers is still waited for);
+//      values whose own toString is not a function, in commands, in a ticker:command a
+//      Ticker Push payload carries and in config.json, none ending the sidecar; an address
+//      ws cannot use (SB_WS_URL, SB_WS_PORT) logged once; and line breaks in what a log
+//      line quotes, and a crash's stack, kept on that one line. Each sidecar there has its own
 //      folder in the system temp folder, removed afterwards.
 //   7. Milestone announcements: a real sidecar against a mock StreamElements, and a
 //      StreamElements request that never answers; two milestones in one poll under
-//      the mock's bleed mode, a switch of the subs key, the bus down at a crossing,
+//      the mock's bleed mode, a switch of the subs key, the bus down at a crossing, a
+//      changed step and a metric switched off and on (finding 6: the step saved beside its
+//      threshold),
 //      an announcement refused poll after poll, logged once, one whose reply comes late
 //      (queued, not announced again), and one with no reply in 5 s (timed out: its
 //      threshold kept, announced again).
@@ -133,6 +161,12 @@
 // Uses off-default ports (HTTP 7476 / WS 8082 / sidecar guards 7497, 7492 and 7487 /
 // StreamElements mock 7477) so it can run next to a live Streamer.bot or sidecar,
 // and stops with one line, testing nothing, when anything already answers on them.
+// Its own fence (tools/suite-fence.mjs, tools/net-fence.cjs) keeps this process, the mock
+// and every test sidecar off 8080, 7474 and 7496, off any host that is not this machine,
+// and away from the repo's own config.json and its logs, whatever the code under test does
+// with its test settings; each refusal fails the run, and the run ends by checking that
+// those files are as it found them. The mock counts as up only once it says it holds both
+// its ports, so another run's mock is never shared (finding 29).
 // The stub fixtures and the test sidecars' config files (and their logs) are written to
 // .verify-tmp/ inside the repo (gitignored), which the suite clears when it starts and
 // removes when it ends; section 6j's sidecars use folders in the system temp folder,
@@ -142,13 +176,15 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { readFile, writeFile, rm, mkdir, mkdtemp } from 'node:fs/promises';
-import { existsSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
+import { existsSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, appendFileSync, openSync, closeSync } from 'node:fs';
 import { resolve, dirname, join, sep, basename, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import WebSocket from 'ws';
+import { FORBIDDEN_PORTS, REPO_CONFIG_FILES, FENCE_PRELOAD, connectRefusal, listenRefusal, refuseForbiddenPorts, installProcessFence, waitMockUp } from './tools/suite-fence.mjs';
 
 import { detectPlatform, PLATFORMS } from './platforms/index.js';
 import { normalizeChallongeApi, normalizeChallongeStore } from './platforms/challonge.js';
@@ -215,6 +251,15 @@ function portAnswers(port) {
     s.setTimeout(1500, () => done(false));
   });
 }
+// The suite's own fence (Sprint 12 review, findings 26 and 27), which does not depend on the
+// code under test honouring its test settings: none of its ports may be 8080, 7474 or 7496;
+// in this process, no connection leaves the machine or reaches those ports, nothing listens
+// on them, and the repo's own config.json and its logs are never opened
+// (tools/net-fence.cjs); every sidecar and mock it starts gets the same fence
+// (tools/net-fence-preload.cjs, see startSidecar and startMock). Each refusal fails the run
+// with a line of its own. FENCE_PROBE_PORT is a free port this process's fence also refuses,
+// for section 0's check that it is in place.
+refuseForbiddenPorts('verify', [HTTP_PORT, WS_PORT, GUARD_PORT, SE_GUARD_PORT, NOSTUB_GUARD_PORT, SE_PORT]);
 {
   const busy = [];
   for (const port of [HTTP_PORT, WS_PORT, GUARD_PORT, SE_GUARD_PORT, NOSTUB_GUARD_PORT, SE_PORT]) if (await portAnswers(port)) busy.push(port);
@@ -223,6 +268,25 @@ function portAnswers(port) {
     process.exit(1);
   }
 }
+// A free port on 127.0.0.1 that none of the suites and no live plugin uses.
+async function freePort() {
+  for (let i = 0; i < 50; i++) {
+    const p = await new Promise((res, rej) => { const s = createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => res(port)); }); });
+    if (!FORBIDDEN_PORTS.includes(p) && ![HTTP_PORT, WS_PORT, GUARD_PORT, SE_GUARD_PORT, NOSTUB_GUARD_PORT, SE_PORT].includes(p) && !(p >= 7470 && p <= 7499) && !(p >= 8080 && p <= 8089)) return p;
+  }
+  throw new Error('no free port on 127.0.0.1');
+}
+const FENCE_PROBE_PORT = await freePort();
+const fenceProbeRefusals = [];
+installProcessFence((line) => {
+  if (line.includes(`port ${FENCE_PROBE_PORT} `)) { fenceProbeRefusals.push(line); return; }
+  check('the suite\'s fence refused nothing in the suite\'s own process', false, line);
+}, { extraPorts: [FENCE_PROBE_PORT] });
+// The repo's own config.json, its temp file and its logs, as they stand when the run starts
+// (their size and modified time, or that they are missing; nothing is read from them). The
+// run ends with a check that none of them changed.
+const repoConfigStamp = () => REPO_CONFIG_FILES.map((f) => { try { const s = statSync(f); return { f: basename(f), size: s.size, mtimeMs: s.mtimeMs }; } catch { return { f: basename(f), missing: true }; } });
+const repoConfigAtStart = JSON.stringify(repoConfigStamp());
 
 // Every child this suite starts is stopped when it ends: normally, on a crash, or on
 // a signal. The mock also exits by itself when this process goes (MOCK_EXIT_WITH_PARENT).
@@ -235,6 +299,190 @@ function removeTmp() {
 }
 process.on('exit', () => { stopChildren(); removeTmp(); });
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, () => { stopChildren(); process.exit(130); });
+
+// ── 0b. The suite's own fence (Sprint 12 review, findings 26 and 27) ───────────
+// Run after the files-only sections and before the mock: nothing here needs it. Every
+// address dialled here is on 127.0.0.1, at a free port the system hands out or a file in
+// .verify-tmp, so even a run without the fence touches nothing live.
+
+const FENCE_PROBE = `import { connect, createServer } from 'node:net';
+import { writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import WebSocket from 'ws';
+const [trap, listenPort, file, open] = process.argv.slice(2);
+const settle = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r('no answer in 3 s'), 3000))]);
+const tcp = (port) => settle(new Promise((res) => { const s = connect({ host: '127.0.0.1', port: Number(port) }); s.once('connect', () => { s.destroy(); res('connected'); }); s.once('error', (e) => res(e.code)); }));
+const out = {};
+out.connect = await tcp(trap);
+try { await fetch('http://0.0.0.0:' + trap + '/'); out.fetch = 'answered'; } catch (e) { out.fetch = e?.cause?.code || e?.code || 'failed'; }
+out.ws = await settle(new Promise((res) => { const w = new WebSocket('ws://127.0.0.1:' + trap + '/'); w.on('open', () => { w.close(); res('open'); }); w.on('error', (e) => res(e.code)); }));
+out.listen = await settle(new Promise((res) => { const srv = createServer(); srv.once('listening', () => { srv.close(); res('listening'); }); srv.once('error', (e) => res(e.code)); srv.listen(Number(listenPort), '127.0.0.1'); }));
+try { await writeFile(file, 'x'); out.write = 'written'; } catch (e) { out.write = e.code; }
+out.fileMade = existsSync(file);
+out.open = await tcp(open);
+console.log(JSON.stringify(out));
+`;
+
+async function testFence() {
+  console.log('\n[0b] the suite\'s own fence: no outside host, no live port, no live config.json (tools/net-fence.cjs)');
+  // Its rules, as tools/net-fence.cjs gives them.
+  {
+    const rules = {
+      outsideHosts: ['round.one', 'api.streamelements.com', 'api.challonge.com', 'www.start.gg', '0.0.0.0', '192.168.1.10', '10.0.0.1'].every((h) => !!connectRefusal(h, 443)),
+      livePorts: [8080, 7474, 7496].every((p) => ['127.0.0.1', 'localhost', '::1', undefined].every((h) => !!connectRefusal(h, p)) && !!listenRefusal(p)),
+      sidePorts: [HTTP_PORT, WS_PORT, GUARD_PORT, SE_GUARD_PORT, NOSTUB_GUARD_PORT, SE_PORT].every((p) => connectRefusal('127.0.0.1', p) === null && connectRefusal('localhost', p) === null && listenRefusal(p) === null),
+      repoConfig: JSON.stringify(REPO_CONFIG_FILES.map((f) => [dirname(f) === __dirname, basename(f)])) === JSON.stringify(['config.json', 'config.json.tmp', 'config.log', 'config.old.log'].map((n) => [true, n])),
+    };
+    check('finding 26 (Sprint 12 review): the fence\'s rules: a host that is not this machine (round.one, api.streamelements.com and the bracket sites among them) and ports 8080, 7474 and 7496 are refused, the suites\' side ports are not, and the files it keeps away are the repo\'s config.json, config.json.tmp, config.log and config.old.log',
+      Object.values(rules).every(Boolean), JSON.stringify(rules));
+  }
+  // In this process: a connection to FENCE_PROBE_PORT, which nothing listens on, is ended by
+  // the fence (its code), not by the system (ECONNREFUSED).
+  {
+    const at = fenceProbeRefusals.length;
+    const code = await new Promise((res) => { const s = connect({ host: '127.0.0.1', port: FENCE_PROBE_PORT }); s.once('connect', () => { s.destroy(); res('connected'); }); s.once('error', (e) => res(e.code)); });
+    check('finding 26: the fence is in place in the suite\'s own process: a connection to a port it refuses ends with ZIPPER_FENCE, not the system\'s ECONNREFUSED, and is named in one line',
+      code === 'ZIPPER_FENCE' && fenceProbeRefusals.length === at + 1, JSON.stringify({ code, lines: fenceProbeRefusals.slice(at) }));
+  }
+  // A process started with the preload (tools/net-fence-preload.cjs), given a free port and a
+  // file to refuse as it refuses 8080 and config.json: nothing reaches the server on that
+  // port (a connection, fetch to 0.0.0.0, which is not 127.x, or a WebSocket), it cannot
+  // listen on the other, the file is not written, each refusal is one stderr line, and a
+  // connection to a port it allows still works.
+  {
+    let trapped = 0;
+    const trap = createServer((s) => { trapped++; s.destroy(); });
+    const open = createServer((s) => s.destroy());
+    const [T, L, O] = [await freePort(), await freePort(), await freePort()];
+    await new Promise((r) => trap.listen(T, '127.0.0.1', r));
+    await new Promise((r) => open.listen(O, '127.0.0.1', r));
+    const file = join(TMP_DIR, 'fence-probe-config.json');
+    const script = join(TMP_DIR, 'fence-probe.mjs');
+    await writeFile(script, FENCE_PROBE, 'utf-8');
+    const r = await new Promise((res) => {
+      const env = { ...withoutKeys(process.env), ZIPPER_FENCE_EXTRA_PORTS: `${T},${L}`, ZIPPER_FENCE_EXTRA_PATHS: file };
+      const c = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, script, String(T), String(L), file, String(O)], { env, stdio: ['ignore', 'pipe', 'pipe'] }));
+      let out = '', err = '';
+      c.stdout.on('data', (d) => { out += d; });
+      c.stderr.on('data', (d) => { err += d; });
+      c.on('exit', (code) => res({ code, out: out.trim(), err }));
+    });
+    await new Promise((res) => trap.close(res));
+    await new Promise((res) => open.close(res));
+    let got = null;
+    try { got = JSON.parse(r.out); } catch { got = null; }
+    const lines = r.err.split('\n').filter((l) => l.startsWith('[zipper-fence]'));
+    check('finding 26 and 27 (Sprint 12 review): a process with the fence preloaded reaches nothing it refuses: a connection, a fetch to 0.0.0.0 (not this machine by the rule) and a WebSocket to the refused port all end with ZIPPER_FENCE and none reaches its server; a listen on the other refused port fails the same way; the refused file is not written (EACCES); five stderr lines name them; a port it allows still connects',
+      r.code === 0 && !!got && got.connect === 'ZIPPER_FENCE' && got.fetch === 'ZIPPER_FENCE' && got.ws === 'ZIPPER_FENCE' && got.listen === 'ZIPPER_FENCE'
+        && got.write === 'EACCES' && got.fileMade === false && got.open === 'connected' && trapped === 0 && lines.length === 5,
+      JSON.stringify({ code: r.code, got, trapped, lines }));
+  }
+  // Every test sidecar runs with it (startSidecar), so none can reach the live Streamer.bot,
+  // an outside host (round.one, api.streamelements.com) or the repo's own config.json: a
+  // sidecar started the usual way, its guard port and its config file given to the fence to
+  // refuse, holds neither (the guard port is never listened on, the file never read, its log
+  // never written).
+  {
+    const P = await freePort();
+    const cfg = join(TMP_DIR, 'config-fence.json');
+    const text = JSON.stringify({ tournamentUrl: null, autoStart: false }, null, 2);
+    await writeFile(cfg, text, 'utf-8');
+    const sc = startSidecar('fence check sidecar [0b]', { ZIPPER_CONFIG: cfg, ZIPPER_GUARD_PORT: String(P), ZIPPER_FENCE_EXTRA_PORTS: String(P), ZIPPER_FENCE_EXTRA_PATHS: cfg }, { fenceExpected: true });
+    const lines = () => sc.err.split('\n').filter((l) => l.startsWith('[zipper-fence]'));
+    const seen = await waitFor(() => (lines().some((l) => l.includes(`listen on port ${P} `)) && lines().some((l) => l.includes(basename(cfg))) ? lines() : null), 6000, 25);
+    const listened = await portAnswers(P);
+    const kept = readFileSync(cfg, 'utf-8') === text;
+    const logMade = existsSync(join(TMP_DIR, 'config-fence.log'));
+    await sc.stop();
+    check('finding 26 and 27 (Sprint 12 review): every test sidecar runs with the fence (startSidecar preloads it): one given a guard port and a config file to refuse never listens on that port, never reads or writes the file, and writes no log beside it; stderr names each refusal',
+      Array.isArray(seen) && listened === false && kept && !logMade, JSON.stringify({ lines: lines(), listened, configKept: kept, logMade }));
+  }
+  // startSidecar refuses, before anything is spawned, a sidecar that would use the repo's own
+  // config.json or its logs, the live guard port, or a Streamer.bot other than the mock.
+  {
+    const tmpCfg = join(TMP_DIR, 'config-x.json');
+    const ok = { ZIPPER_CONFIG: tmpCfg, ZIPPER_GUARD_PORT: String(GUARD_PORT), SB_WS_URL: WS_URL };
+    const cases = [
+      ['the repo\'s own config.json', { ...ok, ZIPPER_CONFIG: resolve(__dirname, 'config.json') }, true],
+      ['the repo\'s config.log', { ...ok, ZIPPER_CONFIG: resolve(__dirname, 'config.log') }, true],
+      ['no ZIPPER_CONFIG', { ZIPPER_GUARD_PORT: String(GUARD_PORT), SB_WS_URL: WS_URL }, true],
+      ['no ZIPPER_GUARD_PORT', { ZIPPER_CONFIG: tmpCfg, SB_WS_URL: WS_URL }, true],
+      ['the live guard port', { ...ok, ZIPPER_GUARD_PORT: '7496' }, true],
+      ['Streamer.bot\'s own port', { ...ok, SB_WS_URL: 'ws://127.0.0.1:8080/' }, true],
+      ['no address (the sidecar would take 8080)', { ZIPPER_CONFIG: tmpCfg, ZIPPER_GUARD_PORT: String(GUARD_PORT) }, true],
+      ['SB_WS_PORT 8080', { ...ok, SB_WS_URL: '', SB_WS_PORT: '8080' }, true],
+      ['a host that is not this machine', { ...ok, SB_WS_URL: 'ws://example.invalid:8082/' }, true],
+      ['the suite\'s own', ok, false],
+      ['an address ws cannot parse (nothing is dialled)', { ...ok, SB_WS_URL: '', SB_WS_PORT: '80800' }, false],
+    ];
+    if (process.platform === 'win32') cases.push(['the repo\'s CONFIG.JSON (Windows ignores case)', { ...ok, ZIPPER_CONFIG: resolve(__dirname, 'CONFIG.JSON') }, true]);
+    const wrong = typeof sidecarEnvProblem !== 'function' ? ['startSidecar has no sidecarEnvProblem']
+      : cases.filter(([, env, refuse]) => !!sidecarEnvProblem(env) !== refuse).map(([what, , refuse]) => `${what}: ${refuse ? 'not refused' : 'refused'}`);
+    const src = startSidecar.toString();
+    const order = src.indexOf('sidecarEnvProblem(fullEnv)') > 0 && src.indexOf('sidecarEnvProblem(fullEnv)') < src.indexOf('spawn(');
+    check('finding 26 (Sprint 12 review): startSidecar refuses, before it spawns anything, a sidecar that would use the repo\'s own config.json or log, no guard port or the live one (7496), or a Streamer.bot address of 8080 or off the machine; the suite\'s own settings, and an address ws cannot parse, pass',
+      wrong.length === 0 && order, JSON.stringify({ wrong, checkedBeforeSpawn: order }));
+  }
+  // The mock, wherever it is started (the first gate of round 1: three breaks survived, the
+  // mock's fence and each readiness wait being unchecked). Read from the text of verify.mjs
+  // (spawnMock and startMock as they run here), verify-render.mjs and tools/shots.mjs, which
+  // is not a suite and is checked nowhere else: every spawn of the mock carries the fence
+  // preload; each one's readiness wait is waitMockUp (an answer on the ports, which another
+  // run's mock could give, is not taken for it); and shots.mjs fences its own process and
+  // every page it opens, and fails on a refusal.
+  {
+    const text = (p) => readFileSync(resolve(__dirname, p), 'utf-8').replace(/\r\n/g, '\n');
+    const MOCK = 'mock-sb-' + 'server.mjs'; // split, so this check's own text is no spawn of it
+    const mockSpawns = (src) => [...src.matchAll(/spawn\(\s*process\.execPath,\s*\[([^\]]*)\]/g)].map((m) => m[1]).filter((a) => a.includes(MOCK));
+    const fenced = (args) => /^'--require', FENCE_PRELOAD, resolve\((?:__dirname|ROOT), '/.test(args.trim());
+    const startSrc = startMock.toString(), spawnSrc = spawnMock.toString();
+    const render = text('verify-render.mjs'), shots = text(join('tools', 'shots.mjs'));
+    // The readiness wait after the one spawn of the mock: up to the next step of the run.
+    const waitAfter = (src, end) => { const i = src.indexOf(`'${MOCK}')`); const j = src.indexOf(end, i); return i < 0 || j < 0 ? '' : src.slice(i, j); };
+    const usesWait = (s, proc) => s.includes(`const up = await waitMockUp(${proc}, () => mockOut);`) && /if \(!up\.up\) throw new Error\(`the mock server did not come up \(\$\{up\.why\}\)/.test(s)
+      && !s.includes('/mock/stats') && !/waitFor\(/.test(s);
+    const renderWait = waitAfter(render, '// Preload the sample payload');
+    const shotsWait = waitAfter(shots, 'const newPage = ');
+    const f = {
+      verifySpawn: mockSpawns(text('verify.mjs')).length === 1 && mockSpawns(spawnSrc).length === 1 && fenced(mockSpawns(spawnSrc)[0]),
+      verifyStart: startSrc.includes('mockProc = track(spawnMock());') && usesWait(startSrc, 'mockProc') && !startSrc.includes('spawn(process.execPath'),
+      verifySecond: text('verify.mjs').includes('const second = track(spawnMock());') && text('verify.mjs').includes('const r = await waitMockUp(second, () => out2);'),
+      renderSpawn: mockSpawns(render).length === 1 && fenced(mockSpawns(render)[0]) && render.includes("import { FENCE_PRELOAD, refuseForbiddenPorts, installProcessFence, pageWsFence, waitMockUp } from './tools/suite-fence.mjs';"),
+      renderWait: usesWait(renderWait, 'mock'),
+      shotsSpawn: mockSpawns(shots).length === 1 && fenced(mockSpawns(shots)[0]) && shots.includes("import { FENCE_PRELOAD, refuseForbiddenPorts, installProcessFence, pageWsFence, waitMockUp } from './suite-fence.mjs';"),
+      shotsWait: usesWait(shotsWait, 'mock'),
+      shotsFence: shots.includes("refuseForbiddenPorts('shots', [HTTP_PORT, WS_PORT]);") && shots.includes('installProcessFence(fenceRefused);')
+        && (shots.match(/browser\.newPage\(/g) || []).length === 1 && shots.includes('await page.addInitScript(pageWsFence, WS_URL);')
+        && (shots.match(/await newPage\(/g) || []).length === 2 && shots.includes("if (refusals.length) throw new Error(`the suites' fence refused"),
+    };
+    check('finding 26 and 29 (Sprint 12 review, the first gate of round 1): every mock that verify.mjs (spawnMock, used by startMock and the second-mock check), verify-render.mjs and tools/shots.mjs start carries the fence preload, and each one counts as up only through waitMockUp (no /mock/stats probe); tools/shots.mjs refuses the live ports, fences its own process and each page it opens, and fails on a refusal',
+      Object.values(f).every(Boolean), JSON.stringify({ ...f, verifySpawns: mockSpawns(text('verify.mjs')), renderSpawns: mockSpawns(render), shotsSpawns: mockSpawns(shots) }));
+  }
+}
+
+// ── 0c. verify-render's older panel-core.js comes from a fixture (Sprint 12 review, finding 30) ──
+// The render suite's S2 checks serve the panel-core.js of Release 1.0.24 (commit 3a8efef, tag
+// v1.0.24) in place of the current one. It is kept in tools/fixtures, so the render suite
+// runs the same from a ZIP download or a clone without that history; the file is the one
+// from that release byte for byte (its git blob, c894d5f0…, taken with LF line ends), and
+// has no __ZIPPER_PANEL_CORE marker, so it cannot be a current copy put in its place.
+const OLD_CORE_BLOB = 'c894d5f0ed49ad01b2bebe95bda13e62b1aba04e';
+function testRenderFixture() {
+  console.log('\n[0c] verify-render reads the 1.0.24 panel-core.js from tools/fixtures');
+  const render = readFileSync(resolve(__dirname, 'verify-render.mjs'), 'utf-8');
+  let fixture = null;
+  try { fixture = readFileSync(resolve(__dirname, 'tools', 'fixtures', 'panel-core-1.0.24.js'), 'utf-8').replace(/\r\n/g, '\n'); } catch { fixture = null; }
+  const blob = fixture === null ? null : createHash('sha1').update(`blob ${Buffer.byteLength(fixture)}\0`).update(fixture).digest('hex');
+  const facts = {
+    noGit: !/spawnSync\(\s*['"]git['"]/.test(render) && !/\bgit show\b/.test(render),
+    readsFixture: render.includes("resolve(__dirname, 'tools', 'fixtures', 'panel-core-1.0.24.js')"),
+    fixture: !!fixture && fixture.length > 0,
+    noMarker: !!fixture && !fixture.includes('__ZIPPER_PANEL_CORE'),
+    blob: blob === OLD_CORE_BLOB,
+  };
+  check('finding 30 (Sprint 12 review): verify-render needs no git history: it calls no git, and serves tools/fixtures/panel-core-1.0.24.js, which is Release 1.0.24\'s panel-core.js byte for byte (its git blob c894d5f0…, LF line ends) and has no __ZIPPER_PANEL_CORE',
+    Object.values(facts).every(Boolean), JSON.stringify({ ...facts, blobHash: blob }));
+}
 
 // ── 1. Normalizers ────────────────────────────────────────────────────────────
 
@@ -314,6 +562,55 @@ async function testNormalizers() {
   check('matcherino: sorted by placement', mat.standings[0].placement === 1 && mat.standings[0].name === 'Flash', JSON.stringify(mat.standings[0]));
 }
 
+// Finding 25 of the Sprint 12 review: where the control page's copies of the sidecar's clamp
+// and cuts (control.html: clampInt, and the values noteSent records on Apply) differ from
+// the sidecar's own (clampInt, setOptions, setCaps, checkLogo, setMessage), each read from
+// the two files' text. clampInt is compared by its answers, both copies run: the sidecar's
+// also turns a value whose own toString is not a function into its fallback, which only a
+// hand-made command carries (the page sends numbers it builds itself). Gives the
+// differences, [] when there are none.
+function clampCopiesDiffer(sidecarSrc, pageSrc) {
+  const out = [];
+  const constOf = (name) => { const m = new RegExp(`\\nconst ${name} = (\\d+);`).exec(sidecarSrc); return m ? Number(m[1]) : NaN; };
+  const numOf = (tok) => (/^\d+$/.test(tok) ? Number(tok) : constOf(tok));
+  const slice = (src, a, b) => { const i = src.indexOf(a); if (i < 0) return ''; const j = src.indexOf(b, i + a.length); return src.slice(i, j < 0 ? undefined : j); };
+  const caseOf = (name) => slice(sidecarSrc, `case '${name}': {`, '\n    case ');
+  const sideFn = (() => { const body = slice(sidecarSrc, '\nfunction clampInt(', '\n}\n'); try { return body ? new Function(`${body}\n}\nreturn clampInt;`)() : null; } catch { return null; } })();
+  const pageFn = (() => { const m = /\n([ \t]*)function clampInt\(v, min, max, fallback\) \{\n[\s\S]*?\n\1\}\n/.exec(pageSrc); try { return m ? new Function(`${m[0]}\nreturn clampInt;`)() : null; } catch { return null; } })();
+  if (!sideFn) out.push('the sidecar\'s clampInt was not found, or does not run');
+  if (!pageFn) out.push('the page\'s clampInt was not found, or does not run');
+  // What the page's Apply can send (JSON.parse of the numbers it builds; an Infinity comes
+  // back as null), and what else JSON carries.
+  const values = [null, 0, -0, 1, -1, 0.4, 0.5, 1.5, 2.5, -0.5, -1.5, 5, 20, 99.4, 99.5, 100, 100.5, 101, 14999, 14999.5, 15000, 19999.6, 20000,
+    3599999.5, 3600000, 3600001, 1e21, -1e21, 1e308, Number.MAX_SAFE_INTEGER, 1e-7, '12', '', ' 7 ', 'abc', true, false, [], [7], ['8'], {}];
+  const opts = caseOf('setOptions');
+  for (const [key, box] of [['intervalMs', 'interval'], ['maxItems', 'maxitems'], ['topN', 'topn']]) {
+    const pm = new RegExp(`clampInt\\(o\\.${key}, (\\d+), (\\d+), liveRaw\\.${box}\\)`).exec(pageSrc);
+    const sm = new RegExp(`clampInt\\(o\\.${key}, (\\w+), (\\w+), config\\.\\w+\\)`).exec(opts);
+    const p = pm ? [Number(pm[1]), Number(pm[2])] : null;
+    const s = sm ? [numOf(sm[1]), numOf(sm[2])] : null;
+    if (!p || !s || p[0] !== s[0] || p[1] !== s[1]) out.push(`${key}: the page clamps to ${JSON.stringify(p)}, setOptions to ${JSON.stringify(s)}`);
+    if (sideFn && pageFn && s) {
+      for (const v of values) {
+        const a = sideFn(v, s[0], s[1], -7), b = pageFn(v, s[0], s[1], -7);
+        if (!Object.is(a, b)) out.push(`clampInt(${JSON.stringify(v)}, ${s[0]}, ${s[1]}): the page gives ${b}, the sidecar ${a}`);
+      }
+    }
+  }
+  const cut = (re, src) => { const m = re.exec(src); return m ? numOf(m[1]) : NaN; };
+  const pairs = [
+    ['caps text', cut(/noteSent\('capstext', caps\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.caps\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setCaps'))],
+    ['logo', cut(/noteSent\('capslogo', caps\.logo\.slice\(0, (\d+)\)\);/, pageSrc), cut(/const s = String\(v \?\? ''\)\.trim\(\)\.slice\(0, (\w+)\);/, slice(sidecarSrc, 'function checkLogo(v) {', '\n}\n'))],
+    ['message', cut(/noteSent\('msgtext', m\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.message\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setMessage'))],
+  ];
+  for (const [what, p, s] of pairs) if (!(p > 0) || p !== s) out.push(`${what}: the page cuts at ${p}, the sidecar at ${s}`);
+  // The logo is trimmed before it is cut on both sides: the page trims the box's value, and
+  // setCaps hands the logo to checkLogo, which trims, then cuts.
+  if (!pageSrc.includes("const caps = { text: $('capstext').value, logo: $('capslogo').value.trim() };")) out.push('the page does not trim the logo before it cuts it');
+  if (!caseOf('setCaps').includes('const logo = checkLogo(o.logo);')) out.push('setCaps does not read the logo through checkLogo');
+  return out;
+}
+
 // ── 2. Detection ──────────────────────────────────────────────────────────────
 
 async function testDetection() {
@@ -385,6 +682,29 @@ async function testDetection() {
     }
     check('row 8.4: the control page\'s normalizeInput has the same body as platforms/index.js, and that copy gives the table\'s answers, so the URL box settles on the address the sidecar stores',
       fromIndex.length > 0 && fromPage === fromIndex && pageWrong.length === 0, JSON.stringify({ fromIndex, fromPage, pageWrong }));
+    // Finding 25 of the Sprint 12 review: the page's other copies of what the sidecar
+    // stores, by which an edited box settles (ZIP-03), against the sidecar's own text, and
+    // run on in-memory changes to either file, each of which must be reported.
+    {
+      const sidecarSrc = readFileSync(resolve(__dirname, 'zipper-sidecar.mjs'), 'utf-8').replace(/\r\n/g, '\n');
+      const pageSrc = readFileSync(resolve(__dirname, 'zipper-shared', 'control.html'), 'utf-8').replace(/\r\n/g, '\n');
+      const real = clampCopiesDiffer(sidecarSrc, pageSrc);
+      const mutations = [
+        ['the sidecar\'s MESSAGE_MAX_CHARS at 500', sidecarSrc.replace('const MESSAGE_MAX_CHARS = 1000;', 'const MESSAGE_MAX_CHARS = 500;'), pageSrc],
+        ['the sidecar\'s LOGO_MAX at 300', sidecarSrc.replace('const LOGO_MAX = 500;', 'const LOGO_MAX = 300;'), pageSrc],
+        ['the sidecar\'s MIN_INTERVAL_MS at 20000', sidecarSrc.replace('const MIN_INTERVAL_MS = 15000;', 'const MIN_INTERVAL_MS = 20000;'), pageSrc],
+        ['the sidecar\'s setCaps text cut at 100', sidecarSrc.replace("if (typeof o.text === 'string') config.caps.text = o.text.slice(0, 120);", "if (typeof o.text === 'string') config.caps.text = o.text.slice(0, 100);"), pageSrc],
+        ['the sidecar\'s logo cut before its trim', sidecarSrc.replace("String(v ?? '').trim().slice(0, LOGO_MAX)", "String(v ?? '').slice(0, LOGO_MAX).trim()"), pageSrc],
+        ['the sidecar\'s clampInt rounding down', sidecarSrc.replace('try { n = Math.round(Number(v)); } catch { return fallback; }', 'try { n = Math.floor(Number(v)); } catch { return fallback; }'), pageSrc],
+        ['the page\'s topN range at 0 to 50', sidecarSrc, pageSrc.replace('clampInt(o.topN, 0, 100, liveRaw.topn)', 'clampInt(o.topN, 0, 50, liveRaw.topn)')],
+        ['the page\'s maxItems range at 1 to 50', sidecarSrc, pageSrc.replace('clampInt(o.maxItems, 1, 100, liveRaw.maxitems)', 'clampInt(o.maxItems, 1, 50, liveRaw.maxitems)')],
+        ['the page\'s message cut at 999', sidecarSrc, pageSrc.replace("noteSent('msgtext', m.text.slice(0, 1000));", "noteSent('msgtext', m.text.slice(0, 999));")],
+      ];
+      const unchanged = mutations.filter(([, s, p]) => s === sidecarSrc && p === pageSrc).map(([what]) => what);
+      const missed = mutations.filter(([, s, p]) => !(s === sidecarSrc && p === pageSrc) && clampCopiesDiffer(s, p).length === 0).map(([what]) => what);
+      check('finding 25 (Sprint 12 review): the control page\'s copies of what the sidecar stores match the sidecar\'s: clampInt gives the sidecar\'s answers on every value the page\'s Apply can send, the interval, maxItems and topN ranges are setOptions\', and the caps text, logo (trimmed, then cut) and message cuts are setCaps\', checkLogo\'s and setMessage\'s; each of nine in-memory changes to either file is reported',
+        real.length === 0 && unchanged.length === 0 && missed.length === 0, JSON.stringify({ real, unchanged, missed }));
+    }
     // The test is Tally's regex in linear time (review of Sprint 8): the same answer as
     // Tally's form on every string of up to 6 characters from "a", ".", "/", ":" and a
     // space (the scheme test, the dot's place, a slash or a space after it), and a long run
@@ -502,6 +822,7 @@ async function testFetchWrapper() {
   const sockets = new Set();
   const held = [];
   let neverHits = 0;
+  let okCountHits = 0;
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     const stream = (status, bytes) => {
@@ -534,6 +855,13 @@ async function testFetchWrapper() {
       case '/429s': res.writeHead(429, { 'retry-after': '120' }); res.end('slow down'); return;
       case '/429d': res.writeHead(429, { 'retry-after': new Date(Date.now() + 120000).toUTCString() }); res.end(); return;
       case '/503s': res.writeHead(503, { 'retry-after': '7' }); res.end(); return;
+      // Finding 11's redirects: to another host (localhost, with a query a key could be in),
+      // to this host over http, and a 307 that would send a POST on. /ok-count counts every
+      // request that reaches it.
+      case '/hop-other': res.writeHead(302, { location: `http://localhost:${port}/ok-count?api_key=SECRET-CANARY` }); res.end(); return;
+      case '/hop-same-http': res.writeHead(302, { location: '/ok-count' }); res.end(); return;
+      case '/hop-post': res.writeHead(307, { location: '/ok-count' }); res.end(); return;
+      case '/ok-count': okCountHits++; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('reached'); return;
       default: res.writeHead(404); res.end();
     }
   });
@@ -681,12 +1009,170 @@ async function testFetchWrapper() {
       check('wrapper: a header the request cannot carry (a line break inside a key) fails with the host only; the header\'s value, and the key in it, are never quoted',
         err?.message === `${host}: the request failed` && !err.message.includes(token), JSON.stringify({ message: err?.message }));
     }
+
+    // Finding 11 of the Sprint 12 review (the owner's ruling of 2026-11-28): a redirect is
+    // followed only for a GET, only to https, only on the same site, and at most
+    // MAX_REDIRECTS times. This server speaks only http, so every redirect it sends is
+    // refused here, through the wrapper itself: to another host (localhost), to this host
+    // over http, and a 307 that would send a POST on. Each fails in the fixed words, naming
+    // the two hosts and never the address or its query, and the address it pointed to is
+    // never asked (/ok-count counts). The redirects that are followed (https only) are
+    // checked below with a stand-in for fetch.
+    {
+      const tail = `; Zipper follows a redirect only for a GET, only to https on the same site, and at most ${mod.MAX_REDIRECTS} times`;
+      const wrong = [];
+      for (const [path, method, toHost] of [['/hop-other', 'GET', `localhost:${port}`], ['/hop-same-http', 'GET', host], ['/hop-post', 'POST', host]]) {
+        const hitsBefore = okCountHits;
+        const { r, err } = await attempt(path, method === 'POST' ? { method, body: '{}', headers: { 'Content-Type': 'application/json' } } : {});
+        const want = `${host} sent the request on to ${toHost}${tail}`;
+        if (err?.message !== want || okCountHits !== hitsBefore || /SECRET|api_key|ok-count|\?/.test(err?.message || '')) {
+          wrong.push(`${method} ${path}: ${err ? `failed "${err.message}"` : `answered ${r?.status} ${JSON.stringify(r?.text)}`}, /ok-count asked ${okCountHits - hitsBefore} times (wanted the error "${want}" and none)`);
+        }
+      }
+      check('finding 11 (Sprint 12 review): through the wrapper against a local server: a redirect to another host, one to the same host over http, and a 307 that would send a POST on are each refused with "<host> sent the request on to <host>; Zipper follows a redirect only for a GET, only to https on the same site, and at most 5 times", naming the hosts only (never the address or its query), and the address it pointed to is never asked',
+        mod.MAX_REDIRECTS === 5 && wrong.length === 0, wrong.join('; '));
+    }
   } finally {
     setLimit(envBefore);
     setAllow(allowBefore);
     for (const r of held) { try { r.destroy(); } catch {} }
     for (const s of sockets) { try { s.destroy(); } catch {} }
     await new Promise((r) => server.close(r));
+  }
+
+  // Finding 11: the redirect rule itself (redirectTarget, the decision the wrapper makes at
+  // each redirect), on the platforms' own addresses. A local server cannot test the cases
+  // that are followed, since those must go to https; they are run here as the rule's
+  // answers, and through the wrapper's hop loop below with a stand-in for fetch.
+  {
+    const rule = typeof mod.redirectTarget === 'function' ? mod.redirectTarget : null;
+    // [what, first address asked, the address that answered, method, Location, the address followed (null: refused), the target's host]
+    const cases = [
+      ['www from the bare Challonge domain', 'https://challonge.com/abc/module', 'https://challonge.com/abc/module', 'GET', 'https://www.challonge.com/abc/module', 'https://www.challonge.com/abc/module', 'www.challonge.com'],
+      ['the bare domain from www', 'https://www.challonge.com/abc/module', 'https://www.challonge.com/abc/module', 'GET', 'https://challonge.com/abc/module', 'https://challonge.com/abc/module', 'challonge.com'],
+      ['another Challonge host from the API host', 'https://api.challonge.com/v1/t.json', 'https://api.challonge.com/v1/t.json', 'GET', 'https://blko.challonge.com/x', 'https://blko.challonge.com/x', 'blko.challonge.com'],
+      ['http to https on the same host (a plain-http address pasted)', 'http://challonge.com/abc/module', 'http://challonge.com/abc/module', 'GET', 'https://challonge.com/abc/module', 'https://challonge.com/abc/module', 'challonge.com'],
+      ['a path on the same host (relative)', 'https://challonge.com/abc/module', 'https://challonge.com/abc/module', 'GET', '/fr/abc/module?x=1', 'https://challonge.com/fr/abc/module?x=1', 'challonge.com'],
+      ['letter case in the host', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'https://WWW.Challonge.COM/abc', 'https://www.challonge.com/abc', 'www.challonge.com'],
+      ['inside start.gg', 'https://www.start.gg/x', 'https://www.start.gg/x', 'GET', 'https://start.gg/x', 'https://start.gg/x', 'start.gg'],
+      ['inside matcherino.com', 'https://api.matcherino.com/__api/b', 'https://api.matcherino.com/__api/b', 'GET', 'https://matcherino.com/b', 'https://matcherino.com/b', 'matcherino.com'],
+      ['inside streamelements.com', 'https://api.streamelements.com/kappa/v2/sessions/c', 'https://api.streamelements.com/kappa/v2/sessions/c', 'GET', 'https://kappa.streamelements.com/s', 'https://kappa.streamelements.com/s', 'kappa.streamelements.com'],
+      ['the same host that is on no platform', 'https://127.0.0.1:9/a', 'https://127.0.0.1:9/a', 'GET', 'https://127.0.0.1:9/b', 'https://127.0.0.1:9/b', '127.0.0.1:9'],
+      ['the next hop measured against the first address, not the one that answered', 'https://challonge.com/a', 'https://www.challonge.com/a', 'GET', 'https://api.challonge.com/b', 'https://api.challonge.com/b', 'api.challonge.com'],
+      ['http on the same host', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'http://challonge.com/abc', null, 'challonge.com'],
+      ['a host that only ends like the domain', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'https://evilchallonge.com/abc', null, 'evilchallonge.com'],
+      ['a host that only starts like it', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'https://challonge.com.example.net/abc', null, 'challonge.com.example.net'],
+      ['another platform', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'https://api.start.gg/gql', null, 'api.start.gg'],
+      ['a link-local address', 'https://api.matcherino.com/__api/b', 'https://api.matcherino.com/__api/b', 'GET', 'https://169.254.169.254/latest/meta-data/', null, '169.254.169.254'],
+      ['a LAN address over http', 'https://api.matcherino.com/__api/b', 'https://api.matcherino.com/__api/b', 'GET', 'http://192.168.1.1/', null, '192.168.1.1'],
+      ['another host when the first is on no platform', 'https://127.0.0.1:9/a', 'https://127.0.0.1:9/a', 'GET', 'https://localhost:9/a', null, 'localhost:9'],
+      ['a POST, on the same host', 'https://api.start.gg/gql/alpha', 'https://api.start.gg/gql/alpha', 'POST', 'https://api.start.gg/gql/beta', null, 'api.start.gg'],
+      ['a file: address', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'file:///C:/Windows/win.ini', null, ''],
+      ['a Location that is not an address', 'https://challonge.com/abc', 'https://challonge.com/abc', 'GET', 'https://[', null, null],
+    ];
+    const wrong = [];
+    if (rule) {
+      for (const [what, firstUrl, from, method, location, wantUrl, wantHost] of cases) {
+        let got;
+        try { got = rule(firstUrl, from, method, location); } catch (e) { got = { threw: e?.message }; }
+        if (got?.url !== wantUrl || got?.host !== wantHost) wrong.push(`${what}: ${JSON.stringify(got)}, wanted ${JSON.stringify({ url: wantUrl, host: wantHost })}`);
+      }
+    }
+    check('finding 11 (Sprint 12 review): the redirect rule (redirectTarget) follows a GET to https on the host first asked or another inside its platform\'s domain (challonge.com, start.gg, matcherino.com, streamelements.com), a plain-http Challonge address upgraded to https included, and refuses http, a look-alike host, another platform, a link-local or LAN address, another host when the first is on no platform, a POST, a file: address and a Location that is not an address',
+      !!rule && Array.isArray(mod.PLATFORM_DOMAINS) && JSON.stringify(mod.PLATFORM_DOMAINS) === JSON.stringify(['challonge.com', 'start.gg', 'matcherino.com', 'streamelements.com']) && wrong.length === 0,
+      rule ? wrong.join('; ') : 'guarded-fetch.js exports no redirectTarget');
+  }
+
+  // Finding 11: the hop loop, with a stand-in for fetch that answers each address as the
+  // route table says (no network; https addresses that are never dialled). The wrapper asks
+  // fetch not to follow (redirect: 'manual') and follows by itself, under its one timer.
+  {
+    const realFetch = globalThis.fetch;
+    const allowBefore = process.env.ZIPPER_ALLOW_STUB;
+    const limitBefore = process.env.ZIPPER_REQUEST_TIMEOUT_MS;
+    let routes = {};
+    const seen = [];
+    globalThis.fetch = (url, init = {}) => {
+      const u = String(url);
+      seen.push({ url: u, redirect: init.redirect, headers: { ...(init.headers || {}) } });
+      const r = routes[u];
+      if (!r) return Promise.resolve(new Response('no such route', { status: 404 }));
+      if (r.hang) {
+        return new Promise((_, rej) => {
+          const s = init.signal;
+          const fail = () => rej(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }));
+          if (!s) return;
+          if (s.aborted) fail(); else s.addEventListener('abort', fail, { once: true });
+        });
+      }
+      return Promise.resolve(new Response(r.body ?? null, { status: r.status, headers: r.location === undefined ? {} : { location: r.location } }));
+    };
+    const tail = `; Zipper follows a redirect only for a GET, only to https on the same site, and at most ${mod.MAX_REDIRECTS} times`;
+    const run = async (table, url, opts = {}) => {
+      routes = table; seen.length = 0;
+      try { return { r: await guardedFetch(url, opts), asked: seen.map((s) => s.url), seen: [...seen] }; }
+      catch (err) { return { err, asked: seen.map((s) => s.url), seen: [...seen] }; }
+    };
+    const results = {};
+    try {
+      // 1. One hop on the same site: followed, the headers kept, fetch asked not to follow.
+      {
+        const g = await run({
+          'https://challonge.com/abc/module': { status: 301, location: 'https://www.challonge.com/abc/module' },
+          'https://www.challonge.com/abc/module': { status: 200, body: 'the page' },
+        }, 'https://challonge.com/abc/module', { headers: { 'User-Agent': mod.BROWSER_USER_AGENT, Accept: 'text/html' } });
+        results.sameSite = (!g.err && g.r?.status === 200 && g.r.text === 'the page' && g.r.host === 'challonge.com'
+          && JSON.stringify(g.asked) === JSON.stringify(['https://challonge.com/abc/module', 'https://www.challonge.com/abc/module'])
+          && g.seen.every((s) => s.redirect === 'manual' && s.headers['User-Agent'] === mod.BROWSER_USER_AGENT))
+          || JSON.stringify({ err: g.err?.message, status: g.r?.status, asked: g.asked, redirect: g.seen.map((s) => s.redirect) });
+      }
+      // 2. Five hops (relative ones) are followed; a sixth is refused, and never asked.
+      {
+        const chain = (n) => Object.fromEntries([...Array(n).keys()].map((i) => [`https://www.start.gg/h${i}`, { status: 302, location: `/h${i + 1}` }]).concat([[`https://www.start.gg/h${n}`, { status: 200, body: 'end' }]]));
+        const five = await run(chain(5), 'https://www.start.gg/h0');
+        const six = await run(chain(6), 'https://www.start.gg/h0');
+        results.five = (!five.err && five.r?.status === 200 && five.r.text === 'end' && five.asked.length === 6) || JSON.stringify({ err: five.err?.message, status: five.r?.status, asked: five.asked.length });
+        results.six = (six.err?.message === `www.start.gg sent the request on to www.start.gg${tail}` && six.asked.length === 6 && !six.asked.includes('https://www.start.gg/h6'))
+          || JSON.stringify({ err: six.err?.message, status: six.r?.status, asked: six.asked.length });
+      }
+      // 3. Authorization (and Cookie) go on a hop within the same origin, never to another host.
+      {
+        const g = await run({
+          'https://api.streamelements.com/kappa/v2/sessions/c': { status: 302, location: '/kappa/v2/sessions/d' },
+          'https://api.streamelements.com/kappa/v2/sessions/d': { status: 307, location: 'https://kappa.streamelements.com/s' },
+          'https://kappa.streamelements.com/s': { status: 200, body: '{}' },
+        }, 'https://api.streamelements.com/kappa/v2/sessions/c', { headers: { Authorization: 'Bearer TOKEN-CANARY', Cookie: 'a=b', Accept: 'application/json' } });
+        const auth = g.seen.map((s) => [s.headers.Authorization ?? null, s.headers.Cookie ?? null, s.headers.Accept ?? null]);
+        results.credentials = (!g.err && g.r?.status === 200 && JSON.stringify(auth) === JSON.stringify([['Bearer TOKEN-CANARY', 'a=b', 'application/json'], ['Bearer TOKEN-CANARY', 'a=b', 'application/json'], [null, null, 'application/json']]))
+          || JSON.stringify({ err: g.err?.message, status: g.r?.status, auth });
+      }
+      // 4. A redirect to another platform is refused, and its address never asked.
+      {
+        const g = await run({ 'https://challonge.com/abc': { status: 302, location: 'https://api.start.gg/gql?token=SECRET-CANARY' } }, 'https://challonge.com/abc');
+        results.otherSite = (g.err?.message === `challonge.com sent the request on to api.start.gg${tail}` && g.asked.length === 1) || JSON.stringify({ err: g.err?.message, status: g.r?.status, asked: g.asked });
+      }
+      // 5. A 3xx with no Location is an answer, as before: the adapter words it.
+      {
+        const g = await run({ 'https://challonge.com/abc': { status: 302 } }, 'https://challonge.com/abc');
+        results.noLocation = (!g.err && g.r?.status === 302 && g.r.ok === false && g.asked.length === 1) || JSON.stringify({ err: g.err?.message, status: g.r?.status, asked: g.asked });
+      }
+      // 6. The one timer covers every hop: a hop that never answers times out at the limit,
+      // shortened here (with ZIPPER_ALLOW_STUB=1), in the words that name the first host.
+      {
+        process.env.ZIPPER_ALLOW_STUB = '1';
+        process.env.ZIPPER_REQUEST_TIMEOUT_MS = '300';
+        const t0 = Date.now();
+        const g = await run({ 'https://challonge.com/slow': { status: 302, location: 'https://www.challonge.com/slow' }, 'https://www.challonge.com/slow': { hang: true } }, 'https://challonge.com/slow');
+        const ms = Date.now() - t0;
+        results.timer = (g.err?.message === 'challonge.com took longer than 0.3 s to answer' && g.asked.length === 2 && ms < 3000) || JSON.stringify({ err: g.err?.message, asked: g.asked, ms });
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      if (allowBefore === undefined) delete process.env.ZIPPER_ALLOW_STUB; else process.env.ZIPPER_ALLOW_STUB = allowBefore;
+      if (limitBefore === undefined) delete process.env.ZIPPER_REQUEST_TIMEOUT_MS; else process.env.ZIPPER_REQUEST_TIMEOUT_MS = limitBefore;
+    }
+    check('finding 11 (Sprint 12 review): the wrapper\'s hop loop, with a stand-in for fetch (no network): it asks fetch not to follow and follows a same-site https redirect itself (the headers kept); five hops are followed and a sixth refused unasked; Authorization and Cookie go on within one origin and never to another host; another platform is refused unasked; a 3xx with no Location is an answer; and the one timer covers every hop',
+      Object.values(results).length === 7 && Object.values(results).every((v) => v === true), JSON.stringify(results));
   }
 
   // The adapters' wiring, in this process with no network and no base-URL override
@@ -756,6 +1242,43 @@ async function testFetchWrapper() {
       setAllow(allowBefore);
     }
     check('adapters, in-process with a stand-in for fetch (no network): start.gg and Challonge (both paths each) and Matcherino pass the poll\'s signal to their request (an abort ends it at once, with the host and the reason), throw a 429 with its status and Retry-After, and send their User-Agent',
+      wrong.length === 0, wrong.join('; '));
+  }
+
+  // Finding 10 of the Sprint 12 review: a 200 answer that is not JSON (a page served in
+  // place of the API, or an empty body), or the JSON null, on both start.gg paths. The
+  // adapter throws its own fixed words, naming start.gg and the path (" API" for the one
+  // with a key), never V8's SyntaxError or TypeError, which quotes the start of the site's
+  // answer and names no platform. The stand-in for fetch answers every request with status
+  // 200 and the body under test (no network). Challonge's API path is not covered here: its
+  // fix is in a pull request of its own.
+  {
+    const realFetch = globalThis.fetch;
+    let body = '';
+    globalThis.fetch = () => Promise.resolve(new Response(body, { status: 200, headers: { 'content-type': 'text/html' } }));
+    const SG_URL = 'https://www.start.gg/tournament/sol9/event/sf6-singles';
+    const sg = PLATFORMS.find((p) => p.name === 'startgg');
+    const paths = [['the public proxy', { startggApiKey: null }, 'start.gg'], ['the API key', { startggApiKey: 'FAKE-STARTGG-KEY' }, 'start.gg API']];
+    const bodies = [
+      ['an HTML page', '<!DOCTYPE html><html><title>Just a moment...</title></html>', 'the answer was not JSON'],
+      ['an empty body', '', 'the answer was not JSON'],
+      ['the JSON null', 'null', 'the answer was not the expected shape'],
+    ];
+    const wrong = [];
+    try {
+      for (const [path, cfg, prefix] of paths) {
+        for (const [what, text, words] of bodies) {
+          body = text;
+          let e = null;
+          try { await sg.fetchTicker('sol9/sf6-singles', cfg, SG_URL, new AbortController().signal); } catch (x) { e = x; }
+          const want = `${prefix}: ${words}`;
+          if (!(e && e.constructor === Error && e.message === want)) wrong.push(`${path}, ${what}: ${e ? `${e.constructor?.name}: ${e.message}` : 'no error'} (wanted Error: ${want})`);
+        }
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    check('finding 10 (Sprint 12 review): a 200 answer from start.gg that is not JSON (an HTML page, an empty body), or the JSON null, fails in the adapter\'s own words on both paths ("start.gg: …" for the public proxy, "start.gg API: …" with a key): a plain Error, never V8\'s SyntaxError or TypeError quoting the answer',
       wrong.length === 0, wrong.join('; '));
   }
 }
@@ -1528,16 +2051,21 @@ async function testSidecarBlocks() {
     if (milestoneStep) {
       // Readings in order, as the poller takes them; an announcement counts as queued
       // (its threshold is then saved). Gives what was announced and the threshold left.
+      // The step is carried as the key is (finding 6: pollSe saves the step beside each
+      // threshold on every reading); start.step is the step a threshold was saved under, left
+      // out for a config.json from before the fix.
       const run = (step, readings, start = {}) => {
         let saved = start.saved;
         let savedKey = start.key;
+        let savedStep = start.step;
         const announced = [];
         for (const r of readings) {
           const [value, key] = Array.isArray(r) ? r : [r, 'subscriber-total'];
-          const res = milestoneStep({ saved, savedKey, value, key, step }) || {};
+          const res = milestoneStep({ saved, savedKey, savedStep, value, key, step }) || {};
           if (res.record !== undefined) saved = res.record;
           if (res.announce !== undefined) { announced.push(res.announce); saved = res.announce; }
           savedKey = key;
+          savedStep = step;
         }
         return { announced, saved };
       };
@@ -1552,12 +2080,92 @@ async function testSidecarBlocks() {
         ['step 25 with 50 saved: 25 is exactly one step below: nothing resets, and 50 is not announced again', run(25, [25, 50], { saved: 50 }), [], 50],
         ['the subs reader switching keys (subscriber-count to subscriber-total) records the new value silently, as a first sighting, then announces from there',
           run(25, [[200, 'subscriber-total'], [225, 'subscriber-total']], { saved: 25, key: 'subscriber-count' }), [225], 225],
+        // Finding 6 of the Sprint 12 review (the owner's ruling of 2026-11-28).
+        ['finding 6: a step lowered from 100 to 10 (300 saved under 100): 345 is recorded as 340 silently, then 350 announces',
+          run(10, [345, 350], { saved: 300, key: 'subscriber-total', step: 100 }), [350], 350],
+        ['finding 6: a step raised from 10 to 100 (340 saved under 10): 345 is recorded as 300 silently (the first check after a change only records)',
+          run(100, [345], { saved: 340, key: 'subscriber-total', step: 10 }), [], 300],
+        ['finding 6: the same step after a gap (a metric switched off and on, or the sidecar not run): 300 saved under 100, 812 announces 800 (the catch-up stays)',
+          run(100, [812], { saved: 300, key: 'subscriber-total', step: 100 }), [800], 800],
+        ['finding 6: a config.json from before the fix (no step saved): 300 saved, step 10, 345 announces 340 as before, and from then on the step is known',
+          run(10, [345, 350], { saved: 300, key: 'subscriber-total' }), [340, 350], 350],
       ];
       for (const [name, got, wantAnnounced, wantSaved] of cases) {
         check(`milestone rule: ${name}`, JSON.stringify(got.announced) === JSON.stringify(wantAnnounced) && got.saved === wantSaved,
           JSON.stringify({ got, wantAnnounced, wantSaved }));
       }
     }
+  }
+
+  // The sidecar's readers of what a client of the bus sends, each taken from its text as it
+  // is (a function from its first line to the "}" that ends it) and run here.
+  const fnIn = (name) => { const i = src.indexOf(`function ${name}(`); const j = i < 0 ? -1 : src.indexOf('\n}\n', i); return j < 0 ? '' : src.slice(i, j + 2); };
+  const constIn = (name) => Number((new RegExp(`const ${name} = (\\d+);`).exec(src) || [])[1]);
+
+  // Finding 2 of the Sprint 12 review: a JSON value can be an object whose own toString (or
+  // valueOf) is not a function, such as {"toString":1}. String() and Number() throw on it.
+  // clampInt reads it as no number (the fallback: the setting kept) and truthy as off, as
+  // PROTOCOL says of any value that reads as no number or is not on, true, 1 or yes. Every
+  // other reading PROTOCOL gives stays as it was.
+  {
+    let lib = null;
+    try { lib = new Function(`${fnIn('textOf')}\n${fnIn('clampInt')}\n${fnIn('truthy')}\nreturn { clampInt, truthy };`)(); }
+    catch (err) { check('finding 2: the sidecar\'s clampInt and truthy run on their own', false, err?.message || String(err)); }
+    if (lib) {
+      const KEEP = -7;
+      const odd = [JSON.parse('{"toString":1}'), JSON.parse('[{"toString":1}]'), JSON.parse('{"valueOf":1,"toString":"x"}')];
+      const run = (fn) => { try { return fn(); } catch (err) { return `threw ${err?.constructor?.name}: ${err?.message}`; } };
+      const got = {
+        clamp: odd.map((v) => run(() => lib.clampInt(v, 0, 100, KEEP))),
+        truthy: odd.map((v) => run(() => lib.truthy(v))),
+        // What PROTOCOL gives, unchanged: a string as its text, null, false, "" and [] as 0,
+        // true as 1, an array of one number as that number; "abc" and {} keep the setting.
+        readings: [['12', 12], ['', 0], [null, 0], [false, 0], [[], 0], [true, 1], [[50], 50], ['abc', KEEP], [{}, KEEP], [150, 100], [-3, 0]]
+          .filter(([v, want]) => run(() => lib.clampInt(v, 0, 100, KEEP)) !== want).map(([v]) => JSON.stringify(v)),
+        words: [['on', true], ['TRUE', true], [' yes ', true], ['1', true], [true, true], ['off', false], [false, false], [null, false], ['', false], [{}, false], [1, true], [0, false]]
+          .filter(([v, want]) => run(() => lib.truthy(v)) !== want).map(([v]) => JSON.stringify(v)),
+      };
+      check('finding 2 (Sprint 12 review): the sidecar\'s clampInt reads a value whose own toString is not a function ({"toString":1}, [{"toString":1}], {"valueOf":1,"toString":"x"}) as no number (the setting kept), and truthy reads it as off; neither throws, and every reading PROTOCOL gives is unchanged',
+        got.clamp.every((v) => v === KEEP) && got.truthy.every((v) => v === false) && got.readings.length === 0 && got.words.length === 0, JSON.stringify(got));
+    }
+  }
+
+  // Finding 34 of the Sprint 12 review: shownName cuts a command's name (which any client of
+  // the bus can make as long as a WebSocket message allows) to COMMAND_NAME_MAX characters
+  // before it splits it into characters, so a long name costs no more than a short one. Its
+  // answers are those of the whole-name version on the edges: the 40/41 cut, characters
+  // outside the BMP at it, and lone surrogates.
+  {
+    const max = constIn('COMMAND_NAME_MAX');
+    let shownName = null;
+    try { shownName = new Function(`const COMMAND_NAME_MAX = ${max};\n${fnIn('shownName')}\nreturn shownName;`)(); }
+    catch (err) { check('finding 34: the sidecar\'s shownName runs on its own', false, err?.message || String(err)); }
+    if (shownName) {
+      const ref = (name) => { const chars = Array.from(name); return chars.length > max ? chars.slice(0, max).join('') + '…' : name; };
+      const smile = '\u{1F600}';
+      const edges = ['', 'a'.repeat(max), 'a'.repeat(max + 1), smile.repeat(max), smile.repeat(max + 1), 'a' + smile.repeat(max), smile.repeat(max) + 'a',
+        'a'.repeat(max * 2 - 1) + '\ud800', '\ud800'.repeat(max + 10), '\udc00'.repeat(max * 2 + 5), 'a'.repeat(max * 2), 'a'.repeat(max * 2 + 1), 'a'.repeat(max * 2 + 2),
+        smile.repeat(max - 1) + 'ab', smile.repeat(max) + '\ud83d', 'setMessageEnabled'];
+      const differs = edges.filter((n) => shownName(n) !== ref(n)).map((n) => JSON.stringify({ length: n.length, got: shownName(n), want: ref(n) }));
+      // The best of three runs, so one garbage collection cannot make a slow one: the cut
+      // takes well under a millisecond; the whole-name split took 0.2 to 1.2 s and some
+      // 0.6 GB for each.
+      const big = 'x'.repeat(32 * 1048576);
+      let cut = '';
+      let ms = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const t0 = performance.now();
+        cut = shownName(big);
+        ms = Math.min(ms, performance.now() - t0);
+      }
+      check(`finding 34 (Sprint 12 review): shownName gives the whole-name answer on every edge (the ${max}/${max + 1} cut, characters outside the BMP at it, lone surrogates), and cuts a 32 MiB name in under 25 ms (best of three runs; the whole-name split took 0.2 to 1.2 s)`,
+        max === 40 && differs.length === 0 && cut === 'x'.repeat(max) + '…' && ms < 25, JSON.stringify({ max, differs, ms: Number(ms.toFixed(3)), cut: cut.length }));
+    }
+    // The name is redacted whole before it is cut, never only its head: a key's label is
+    // shorter than the key, so text after it moves into the characters shown, and a head
+    // redacted alone could bring a second key's first characters into view.
+    check('finding 34: dispatch still redacts the whole name before shownName cuts it (shownName(redact(command)))',
+      src.includes('const shown = shownName(redact(command));'), 'the line is not in zipper-sidecar.mjs');
   }
 }
 
@@ -2064,19 +2672,28 @@ async function startMock() {
   // killed outright, the pipe closes and the mock exits by itself. MOCK_ARG_BLEED is
   // cleared so a value in the shell cannot switch bleed mode on for the whole run. The
   // API keys a developer may have set are not passed on (withoutKeys).
-  mockProc = track(spawn(process.execPath, [resolve(__dirname, 'mock-sb-server.mjs')], {
-    env: { ...withoutKeys(process.env), SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), MOCK_EXIT_WITH_PARENT: '1', MOCK_ARG_BLEED: '' },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  }));
+  // The mock gets the suite's fence too (FENCE_PRELOAD). It counts as up only once it says
+  // it holds both its ports (waitMockUp, finding 29): an answer on them could come from a
+  // mock another run left there, which this one would then share. If it exits before the
+  // suite stops it, the run fails with a line and what it printed.
+  mockProc = track(spawnMock());
   mockProc.stdout.on('data', (d) => { const s = String(d); mockOutTotal += s.length; mockOut = (mockOut + s).slice(-20000); });
   mockProc.stderr.on('data', (d) => process.stderr.write(`[mock-err] ${d}`));
-  let exited = null;
-  mockProc.on('exit', (code) => { exited = code; });
-  const up = await waitFor(async () => {
-    if (exited !== null) return 'exited';
-    try { return (await fetch(`${HTTP}/mock/stats`)).ok ? 'up' : null; } catch { return null; }
-  }, 8000, 100);
-  if (up !== 'up') throw new Error(`the mock server did not come up (${up === 'exited' ? `it exited with code ${exited}` : 'no answer in 8 s'})\n${mockOut}`);
+  const up = await waitMockUp(mockProc, () => mockOut);
+  if (!up.up) throw new Error(`the mock server did not come up (${up.why})\n${mockOut}`);
+  mockProc.on('exit', (code) => {
+    if (mockStopping) return;
+    check('the mock kept running until the suite stopped it', false, `it exited by itself with code ${code}`);
+    console.log(`----- mock: stdout -----\n${mockOut}----- end of mock -----`);
+  });
+}
+let mockStopping = false;
+// A mock on the suite's ports, with the fence and without the shell's API keys.
+function spawnMock() {
+  return spawn(process.execPath, ['--require', FENCE_PRELOAD, resolve(__dirname, 'mock-sb-server.mjs')], {
+    env: { ...withoutKeys(process.env), SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), MOCK_EXIT_WITH_PARENT: '1', MOCK_ARG_BLEED: '' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
 }
 const mockGet = async (path) => (await fetch(`${HTTP}${path}`)).json();
 const stats = () => mockGet('/mock/stats');
@@ -2166,6 +2783,7 @@ let clockSkew = 0;
 // section and be counted there as a push. shimSockets are the sockets it opened;
 // shimRetired switches its WebSocket to a stand-in that never connects.
 const shimSockets = [];
+const shimRefused = [];
 let shimRetired = false;
 let shimDialsAfterRetiring = 0;
 async function testPanelCore() {
@@ -2187,11 +2805,19 @@ async function testPanelCore() {
   globalThis.location = { search: '' };
   // A WebSocket as panel-core uses it (readyState, send, the on* handlers, OPEN), whose
   // instances are kept, so the shim can be closed; once retired, one that never connects.
+  // It dials the suite's mock only (finding 26 of the Sprint 12 review): any other address is
+  // recorded in shimRefused and given a stand-in that never connects (a throw would only make
+  // panel-core dial again), and the run stops before this section sends anything if
+  // panel-core asked for one.
   globalThis.WebSocket = class ShimWebSocket extends WebSocket {
     constructor(...a) {
       if (shimRetired) {
         shimDialsAfterRetiring++;
         return { readyState: 0, send() { throw new Error('the retired shim never connects'); }, close() {} };
+      }
+      if (String(a[0]) !== WS_URL) {
+        shimRefused.push(String(a[0]));
+        return { readyState: 0, send() { throw new Error('the shim dials only the suite\'s mock'); }, close() {} };
       }
       super(...a);
       shimSockets.push(this);
@@ -2199,6 +2825,18 @@ async function testPanelCore() {
   };
 
   await import('./zipper-shared/panel-core.js');
+  if (shimRefused.length) throw new Error(`panel-core dialled ${shimRefused.join(', ')}, not the suite's mock at ${WS_URL}; nothing was sent there, and section 3 stops here`);
+  {
+    const dead = await freePort();
+    const before = shimSockets.length;
+    const made = new globalThis.WebSocket(`ws://127.0.0.1:${dead}/`);
+    if (typeof made.on === 'function') made.on('error', () => {}); // a real socket (the shim without its fence) fails on the dead port
+    const refusedUrl = shimRefused.pop() ?? null;
+    check('finding 26 (Sprint 12 review): the section 3 shim dials only the suite\'s mock: a WebSocket to another address (a free port here) opens no socket and is recorded as refused',
+      shimSockets.length === before && refusedUrl === `ws://127.0.0.1:${dead}/` && shimRefused.length === 0 && !(made instanceof WebSocket),
+      JSON.stringify({ opened: shimSockets.length - before, refusedUrl }));
+    try { made.close(); } catch {}
+  }
 
   // Sync-on-connect: panel-core Subscribes then DoActions "Ticker Push" (no
   // payload) → mock replays the stored payload (none yet → empty update).
@@ -2384,6 +3022,23 @@ async function testMock() {
   check('panel-core served', (await fetch(`${HTTP}/zipper-shared/panel-core.js`)).status === 200);
   check('control page served', (await fetch(`${HTTP}/zipper-shared/control.html`)).status === 200);
   check('traversal guarded', (await fetch(`${HTTP}/zipper-shared/..%2Fconfig.example.json`)).status === 404);
+
+  // Finding 29 of the Sprint 12 review: a second mock started on the suite's ports while
+  // this one holds them (another run's, started in the gap after its port check) is not
+  // taken for up because this mock answers there: it cannot bind, exits with code 1, and
+  // waitMockUp (the readiness wait all three suites use) says so. This mock is unharmed.
+  {
+    let out2 = '';
+    const second = track(spawnMock());
+    second.stdout.on('data', (d) => { out2 += d; });
+    second.stderr.on('data', (d) => { out2 += d; });
+    const r = await waitMockUp(second, () => out2);
+    if (second.exitCode === null) { await waitFor(() => second.exitCode !== null, 3000); try { second.kill(); } catch {} }
+    const ownUp = await fetch(`${HTTP}/mock/stats`).then((x) => x.ok).catch(() => false);
+    check('finding 29 (Sprint 12 review): a second mock started on the suite\'s ports while this one holds them is not taken for up: waitMockUp says it exited with code 1 (it could not bind), and this mock still answers and runs',
+      r.up === false && r.why === 'it exited with code 1' && second.exitCode === 1 && ownUp === true && mockProc.exitCode === null,
+      JSON.stringify({ waitMockUp: r, exitCode: second.exitCode, ownUp, ownExit: mockProc.exitCode, out: out2.slice(0, 300) }));
+  }
 
   const st0 = await stats();
   check('mock: bleed mode is off at the start (the suite clears MOCK_ARG_BLEED)', st0.argBleed === false, JSON.stringify(st0.argBleed));
@@ -2829,19 +3484,54 @@ const sidecars = [];
 // The API keys a developer may have set (CHALLONGE_API_KEY, STARTGG_API_KEY) are removed
 // too, so no test sidecar ever holds a real key; a check that needs one passes a fake.
 // With expectExit, the sidecar is meant to end by itself (a crash, a second launch).
+// Every sidecar gets the suite's fence first (tools/net-fence-preload.cjs: no connection off
+// the machine or to 8080, 7474 or 7496, no listen on those, and no access to the repo's own
+// config.json and logs), and SB_WS_PORT as well as SB_WS_URL, so a sidecar that ignored one
+// would still find the mock; a "[zipper-fence]" line on its stderr fails the run at once
+// (fenceExpected is for section 0's own check of the fence). Before it is spawned, its
+// settings are looked at (sidecarEnvProblem): a sidecar that would use the repo's own
+// config.json, the live guard port or another Streamer.bot is refused, and the run stops.
+// The shell's own values for these settings are never passed on: only the test's apply.
 const SHELL_ENV_DROPPED = ['ZIPPER_ALLOW_STUB', 'ZIPPER_REQUEST_TIMEOUT_MS', 'ZIPPER_POLL_DEADLINE_MS', 'ZIPPER_MIN_POLL_GAP_MS', 'ZIPPER_PUSH_RETRY_MS', 'ZIPPER_TEST_CLOCK_STEP_FILE',
-  'ZIPPER_SE_BASE', 'ZIPPER_TEST_FAKE_FETCH_FILE', 'ZIPPER_TEST_FAKE_FETCH_LOG', 'ZIPPER_TEST_CRASH_FILE', 'ZIPPER_TEST_CRASH_AT', 'CHALLONGE_API_KEY', 'STARTGG_API_KEY'];
-function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit = false } = {}) {
-  const sc = { label, out: '', err: '', stopping: false, exited: false, code: null };
+  'ZIPPER_SE_BASE', 'ZIPPER_TEST_FAKE_FETCH_FILE', 'ZIPPER_TEST_FAKE_FETCH_LOG', 'ZIPPER_TEST_CRASH_FILE', 'ZIPPER_TEST_CRASH_AT', 'CHALLONGE_API_KEY', 'STARTGG_API_KEY',
+  'ZIPPER_CONFIG', 'ZIPPER_GUARD_PORT', 'SB_WS_URL', 'SB_WS_PORT', 'ZIPPER_FENCE_EXTRA_PORTS', 'ZIPPER_FENCE_EXTRA_PATHS', 'ZIPPER_TEST_RENAME_LOG'];
+// Why a test sidecar with this environment must not start, or null. The address is worked
+// out as the sidecar does it (SB_WS_URL, or SB_WS_PORT, or 8080); one ws cannot parse dials
+// nothing (finding 4's checks give such addresses on purpose).
+const sameFile = (a, b) => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
+function sidecarEnvProblem(env) {
+  if (!env.ZIPPER_CONFIG) return 'no ZIPPER_CONFIG, so it would use the repo\'s own config.json';
+  if (REPO_CONFIG_FILES.some((f) => sameFile(f, env.ZIPPER_CONFIG))) return `ZIPPER_CONFIG names the repo's own ${basename(env.ZIPPER_CONFIG)}`;
+  const guard = Number(env.ZIPPER_GUARD_PORT);
+  if (!guard) return 'no ZIPPER_GUARD_PORT, so it would take 7496, the live sidecar\'s guard port';
+  if (listenRefusal(guard)) return `ZIPPER_GUARD_PORT is ${guard}, a port the suites never use`;
+  const url = env.SB_WS_URL || `ws://127.0.0.1:${env.SB_WS_PORT || 8080}/`;
+  let u = null;
+  try { u = new URL(url); } catch { return null; }
+  const why = connectRefusal(u.hostname.replace(/^\[|\]$/g, ''), Number(u.port || (u.protocol === 'wss:' ? 443 : 80)));
+  return why ? `its Streamer.bot address ${url} would be ${why}` : null;
+}
+function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit = false, fenceExpected = false } = {}) {
+  const sc = { label, out: '', err: '', stopping: false, exited: false, code: null, fenceLines: 0 };
   const base = { ...process.env };
   for (const k of Object.keys(base)) if (SHELL_ENV_DROPPED.includes(k.toUpperCase())) delete base[k];
   if (allowStub) base.ZIPPER_ALLOW_STUB = '1';
-  sc.proc = track(spawn(process.execPath, [...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs')], {
-    env: { ...base, SB_WS_URL: WS_URL, ...env },
+  const fullEnv = { ...base, SB_WS_URL: WS_URL, SB_WS_PORT: String(WS_PORT), ...env };
+  const problem = sidecarEnvProblem(fullEnv);
+  if (problem) throw new Error(`the suite refused to start ${label}: ${problem}`);
+  sc.proc = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, ...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs')], {
+    env: fullEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
   sc.proc.stdout.on('data', (d) => { sc.out += d; });
-  sc.proc.stderr.on('data', (d) => { sc.err += d; process.stderr.write(`[${label}-err] ${d}`); });
+  sc.proc.stderr.on('data', (d) => {
+    sc.err += d;
+    process.stderr.write(`[${label}-err] ${d}`);
+    // Whole lines only (a chunk can end inside one), each reported once.
+    const fenced = sc.err.split('\n').slice(0, -1).filter((l) => l.startsWith('[zipper-fence]'));
+    for (const line of fenced.slice(sc.fenceLines)) if (!fenceExpected) check(`${label}: the suite's fence refused nothing`, false, line.trim());
+    sc.fenceLines = fenced.length;
+  });
   sc.proc.on('exit', (code) => {
     sc.exited = true;
     sc.code = code;
@@ -3532,6 +4222,41 @@ async function testConfigRanges(client) {
   for (const [k, [, lo, hi]] of Object.entries(fields)) {
     check(`range: config.json ${k} is clamped to ${lo}–${hi} at and past both ends`, wrong[k].length === 0, wrong[k].join('; '));
   }
+
+  // Finding 3 of the Sprint 12 review (the owner's ruling of 2026-11-28): in config.json, a
+  // number that is null, an empty string or a string of spaces takes the default, as a
+  // missing one does, not the lowest value. false still reads as 0, as clampInt reads it (the
+  // ruling names null and empty or blank strings only). Two files: each field once with each.
+  {
+    const defaults = { pollIntervalMs: 30000, maxItems: 20, topN: 0, 'streamElements.pollSeconds': 60, 'milestones.followers': 0, 'milestones.subs': 0, 'milestones.tips': 0, 'milestones.cheers': 0 };
+    const runs = [
+      ['null, "" and "   "', { pollIntervalMs: null, maxItems: '', topN: '   ', se: '\t ', ms: { followers: null, subs: '', tips: ' ', cheers: null } }, defaults],
+      ['"", "  ", null', { pollIntervalMs: '', maxItems: '  ', topN: null, se: null, ms: { followers: '', subs: null, tips: '', cheers: ' ' } }, defaults],
+      ['false (still the lowest value)', { pollIntervalMs: false, maxItems: false, topN: false, se: false, ms: { followers: false, subs: false, tips: false, cheers: false } },
+        { pollIntervalMs: 15000, maxItems: 1, topN: 0, 'streamElements.pollSeconds': 5, 'milestones.followers': 0, 'milestones.subs': 0, 'milestones.tips': 0, 'milestones.cheers': 0 }],
+    ];
+    const got = [];
+    for (const [what, v, want] of runs) {
+      const cfgPath = join(TMP_DIR, 'config-range-null.json');
+      await writeFile(cfgPath, JSON.stringify({
+        tournamentUrl: null, autoStart: false, autoSchedule: false, caps: { text: '', logo: '' },
+        pollIntervalMs: v.pollIntervalMs, maxItems: v.maxItems, topN: v.topN,
+        streamElements: { jwtToken: null, pollSeconds: v.se },
+        milestones: v.ms,
+      }), 'utf-8');
+      const at = client.events.length;
+      const sc = startSidecar(`null-number sidecar (${what})`, { ZIPPER_CONFIG: cfgPath, ZIPPER_GUARD_PORT: String(GUARD_PORT) });
+      const up = await sinceOn(client, sc)(at, isStatus, 5000);
+      if (up) client.ws.send(JSON.stringify({ request: 'DoAction', id: 'r', action: { name: 'Ticker Command' }, args: { command: 'setAutoSchedule', value: 'on' } }));
+      const saved = up ? await savedConfig(cfgPath, (c) => c.autoSchedule === true, 4000) : null;
+      const read = saved && saved.autoSchedule === true ? Object.fromEntries(Object.entries(fields).map(([k, [r]]) => [k, r(saved)])) : null;
+      for (const [k, w] of Object.entries(want)) if (read?.[k] !== w) got.push(`${what}: ${k} saved ${read ? read[k] : '(nothing saved)'}, wanted ${w}`);
+      await sc.stop();
+      await rm(cfgPath, { force: true });
+    }
+    check('finding 3 (Sprint 12 review): a number in config.json that is null, an empty string or a string of spaces takes the default as the file loads (pollIntervalMs 30000, maxItems 20, topN 0, streamElements.pollSeconds 60, each milestones step 0), as a missing one does; false still reads as 0, the lowest value',
+      got.length === 0, got.join('; '));
+  }
 }
 
 // ── 6f. Which commands the sidecar accepts (ZIP-01, ZIP-08, ZIP-12) ─────────
@@ -3544,6 +4269,8 @@ const MSG = {
   stubNotObject: 'stub: the test file is not a JSON object',
   logo: 'Logo not changed: use an http(s) URL or a path on the overlay\'s server, such as /zipper-overlay/assets/logo.png',
   noUrl: 'No tournament URL set',
+  // Finding 33 of the Sprint 12 review: a setUrl longer than 2048 characters.
+  urlTooLong: 'Tournament URL not changed: it is longer than 2048 characters',
   // A stub fixture's stubFail (section 6h): a poll that fails as a site answering 429 would.
   stub429: 'stub: the test file answered as HTTP 429',
 };
@@ -3571,6 +4298,8 @@ const CONFIG_MSG = {
   badKey: (where) => `${where} contains a space, a line break or another character that cannot be part of a key, so it is not used. Paste it again.`,
   handEdit: 'config.json was edited while the sidecar was running, so the sidecar no longer saves it; restart the sidecar to load the edit (changes made since then last only until the restart)',
   logo: 'config.json: the saved logo was dropped (it must be an http(s) URL or a path on the overlay\'s server)',
+  // Finding 33 of the Sprint 12 review: a saved tournamentUrl longer than 2048 characters.
+  urlDropped: 'config.json: the saved tournament URL was dropped (it is longer than 2048 characters)',
 };
 
 async function testAccepts(client, sc, since, mark, cmd, cfgPath) {
@@ -4356,6 +5085,103 @@ async function testPollLoop(client) {
       await stopNow();
     }
 
+    // Finding 0 of the Sprint 12 review: a result that cannot be built (a standing that is
+    // null, which the sort reads) fails its poll (row 4.3), and counts as a failure in the
+    // backoff like any other: the count is not reset before the build. Two such polls in a
+    // row put the next poll four intervals after the last; after two failures of another
+    // kind, one such poll puts it eight intervals after (the count goes on from 2 to 3).
+    {
+      const unbuilt = threeMatches('Unbuilt Cup', { standings: [null, { placement: 1, name: 'Ann' }] });
+      await fixture('unbuilt.json', unbuilt);
+      let at = mark();
+      cmd('setUrl', T('unbuilt.json'));
+      const set = statusOf(await since(at, (d) => statusOf(d)?.url === T('unbuilt.json')));
+      const outAt = sc.out.length;
+      at = mark();
+      cmd('start');
+      const u1 = await closed(at, set?.lastPollAt, (s) => !!s.lastError);
+      at = mark();
+      cmd('pollNow');
+      const u2 = await closed(at, u1?.lastPollAt, (s) => !!s.lastError);
+      const failLines = sc.out.slice(outAt).match(/poll failed \(\d+x\)/g) || [];
+      check('finding 0 (Sprint 12 review): a result that cannot be built (a standing that is null) counts as a failure in the backoff: two such polls in a row put the next poll four intervals after the last (60 s at 15 s, read from nextPollAt), and the log counts them 1x and 2x',
+        !!u1 && !!u2 && Math.abs(due(u2) - 60000) < 1500 && JSON.stringify(failLines) === JSON.stringify(['poll failed (1x)', 'poll failed (2x)']),
+        JSON.stringify({ lastError: u2?.lastError ?? null, nextPollInMs: due(u2), failLines }));
+      await stopNow();
+      // Two failures of another kind (a stub file that is not JSON), then one result that
+      // cannot be built, from the same URL.
+      await fixture('mixed.json', 'not JSON');
+      at = mark();
+      cmd('setUrl', T('mixed.json'));
+      const set2 = statusOf(await since(at, (d) => statusOf(d)?.url === T('mixed.json')));
+      at = mark();
+      cmd('start');
+      const m1 = await closed(at, set2?.lastPollAt, (s) => s.lastError === MSG.stubNotObject);
+      at = mark();
+      cmd('pollNow');
+      const m2 = await closed(at, m1?.lastPollAt, (s) => s.lastError === MSG.stubNotObject);
+      await fixture('mixed.json', unbuilt);
+      at = mark();
+      cmd('pollNow');
+      const m3 = await closed(at, m2?.lastPollAt, (s) => !!s.lastError && s.lastError !== MSG.stubNotObject);
+      check('finding 0: after two failures in a row (a stub file that is not JSON), a poll whose result cannot be built does not reset the backoff: the next poll is eight intervals after it (120 s at 15 s), not two',
+        !!m2 && Math.abs(due(m2) - 60000) < 1500 && !!m3 && Math.abs(due(m3) - 120000) < 1500,
+        JSON.stringify({ afterTwoMs: due(m2), afterUnbuiltMs: due(m3), lastError: m3?.lastError ?? null }));
+      await stopNow();
+    }
+
+    // Finding 1 of the Sprint 12 review: a stop that arrives while a poll is in flight, and
+    // that poll then brings back a completed event. The streamer stopped polling, not the
+    // scheduler: the result is still pushed (PROTOCOL's `stop` row), and the status that
+    // closes the poll shows polling off with auto.stopped null; the log file has no
+    // "polling auto-stopped" line for it. (The scheduler's own stop, auto.stopped
+    // "completed", is checked in section 6.)
+    {
+      const logPath = cfgPath.replace(/\.json$/, '.log');
+      const autoStops = () => { try { return (readFileSync(logPath, 'utf-8').match(/polling auto-stopped/g) || []).length; } catch { return -1; } };
+      await fixture('stop-done.json', { tournamentName: 'Stopped Done Cup', state: 'completed', stubHoldFile: `${TMP_REL}/hold-stop-done`,
+        matches: [{ id: 'sd1', round: 'Grand Final', state: 'completed', p1: { name: 'Flash', score: 3 }, p2: { name: 'Rival', score: 2 }, winner: 1, order: 1 }],
+        standings: [{ placement: 1, name: 'Flash' }, { placement: 2, name: 'Rival' }] });
+      await holdFor('hold-stop-done');
+      let at = mark();
+      cmd('setUrl', T('stop-done.json'));
+      const set = statusOf(await since(at, (d) => statusOf(d)?.url === T('stop-done.json')));
+      const outAt = sc.out.length;
+      cmd('start');
+      const holding = await holdLogged('hold-stop-done', outAt);
+      const stopsBefore = autoStops();
+      at = mark();
+      cmd('stop');
+      const stopped = statusOf(await since(at, (d) => statusOf(d)?.polling === false, REPLY_MS));
+      await release('hold-stop-done');
+      const upd = await since(at, (d) => isUpdate(d) && d.tournament?.name === 'Stopped Done Cup', 4000);
+      // The status that closes the held poll; the sidecar writes its log lines to the file
+      // before it sends that status, so the count below is read after them.
+      const ended = await closed(at, set?.lastPollAt, () => true, 4000);
+      const stopsAfter = autoStops();
+      check('finding 1 (Sprint 12 review): a stop sent while a poll is in flight that then brings back a completed event: the result is still pushed, and the status that closes the poll shows polling off and auto.stopped null (the streamer stopped it, not the scheduler); the log file gains no "polling auto-stopped" line',
+        !!holding && stopped?.polling === false && stopped?.auto?.stopped === null && !!upd
+          && ended?.polling === false && ended?.auto?.eventState === 'completed' && ended?.auto?.stopped === null && stopsBefore >= 0 && stopsAfter === stopsBefore,
+        JSON.stringify({ holding: !!holding, stopped: stopped && { polling: stopped.polling, autoStopped: stopped.auto?.stopped }, pushed: !!upd,
+          ended: ended && { polling: ended.polling, eventState: ended.auto?.eventState, autoStopped: ended.auto?.stopped }, autoStopLines: [stopsBefore, stopsAfter] }));
+    }
+
+    // PROTOCOL: in setOptions, a JSON null for intervalMs, maxItems or topN reads as 0, which
+    // sets the lowest value (15000 ms, 1 item, topN off); a key left out keeps its setting.
+    // Read back from the status each command sends.
+    {
+      const optsTo = async (o, pred) => { const at = mark(); cmd('setOptions', JSON.stringify(o)); return statusOf(await since(at, (d) => !!statusOf(d) && pred(statusOf(d)), REPLY_MS)); };
+      const isSet = (x) => x.intervalMs === 20000 && x.maxItems === 5 && x.topN === 3;
+      const set = await optsTo({ intervalMs: 20000, maxItems: 5, topN: 3 }, isSet);
+      const nulls = await optsTo({ intervalMs: null, maxItems: null, topN: null }, () => true);
+      await optsTo({ intervalMs: 20000, maxItems: 5, topN: 3 }, isSet);
+      const none = await optsTo({}, () => true);
+      check('setOptions (PROTOCOL): a JSON null for intervalMs, maxItems and topN reads as 0, the lowest value (15000 ms, 1 item, topN off), read back from the status; with the keys left out, each keeps its setting',
+        !!set && nulls?.intervalMs === 15000 && nulls?.maxItems === 1 && nulls?.topN === 0 && none?.intervalMs === 20000 && none?.maxItems === 5 && none?.topN === 3,
+        JSON.stringify({ set: !!set, nulls: nulls && { intervalMs: nulls.intervalMs, maxItems: nulls.maxItems, topN: nulls.topN }, none: none && { intervalMs: none.intervalMs, maxItems: none.maxItems, topN: none.topN } }));
+      await optsTo({ intervalMs: 15000, maxItems: 20, topN: 0 }, (x) => x.intervalMs === 15000 && x.maxItems === 20 && x.topN === 0);
+    }
+
     // ZIP-02, a late result. A's hold ignores the abort setUrl sends (stubHoldIgnoresAbort),
     // so A's poll is still under way when B is set and its result comes back afterwards,
     // as an answer already on its way would. Only the URL check in pollOnce stops it then.
@@ -4888,7 +5714,7 @@ async function testPollLoop(client) {
       await stopNow();
     }
   } finally {
-    for (const f of ['hold-old', 'hold-a', 'hold-s', 'hold-late', 'hold-late-f', 'hold-stuck', 'hold-late-ra']) await release(f);
+    for (const f of ['hold-old', 'hold-a', 'hold-s', 'hold-late', 'hold-late-f', 'hold-stuck', 'hold-late-ra', 'hold-stop-done']) await release(f);
     await rm(stepFile, { force: true });
     await sc.stop();
     await rm(cfgPath, { force: true });
@@ -5467,6 +6293,41 @@ async function testPushes() {
         check('R2: a push with no reply within 5 s, and no newer push, is "timed out" and owed: the log says so about 5 s after the send, its late reply (at 6 s) does not pay it, and the next status command pushes it again',
           !!held && !!timedOut && timedOutMs >= 4500 && !!lateRun && pushesAfter === pushesBefore + 1,
           JSON.stringify({ held: !!held, timedOutMs, lateRun: !!lateRun, pushedAgain: pushesAfter - pushesBefore }));
+      }
+
+      // Finding 5 of the Sprint 12 review: a push owed is paid once. The status command that
+      // pays it sends one Ticker Push (as above); a second status command that comes while
+      // that push still waits for its reply (held 1.5 s here, inside the 5 s) sends none. The
+      // count is read 5.4 s after the payment's reply was held: a second push would have been
+      // sent at the payment's 800 ms release and run about 2.3 s after the payment.
+      {
+        const outAt = sc.out.length;
+        const mockAt = mockOutTotal;
+        let held = null, timedOut = null, lateRun = null, paidHeld = null, owedAfter = null;
+        let pushesBefore = NaN, pushesAfter = NaN;
+        await mockGet(`/mock/delay?name=${enc('Ticker Push')}&ms=6000`);
+        try {
+          cmd('setCapsText', '@OwedOnce');
+          held = await heldSince(mockAt);
+          await mockGet(`/mock/delay?name=${enc('Ticker Push')}&ms=1500`); // the payment is answered 1.5 s late
+          timedOut = await waitFor(() => owedLines(outAt).find((l) => l.includes('Ticker Push timed out:')), 6500, 50);
+          lateRun = await waitFor(async () => (await stored())?.caps?.text === '@OwedOnce', 4000, 100); // the first push's own late run, at 6 s
+          pushesBefore = (await stats()).pushCount;
+          const outPay = sc.out.length;
+          const mockPay = mockOutTotal;
+          cmd('status'); // pays the push owed
+          paidHeld = await waitFor(() => mockOutSince(mockPay).includes('Ticker Push: the reply is held 1500 ms'), 3000, 20);
+          const paidAt = Date.now();
+          cmd('status'); // while the payment still waits for its reply
+          await sleep(Math.max(0, paidAt + 5400 - Date.now()));
+          pushesAfter = (await stats()).pushCount;
+          owedAfter = owedLines(outPay);
+        } finally {
+          await mockGet(`/mock/delay?name=${enc('Ticker Push')}&ms=0`);
+        }
+        check('finding 5 (Sprint 12 review): a push owed is paid once: a status command pays it with one Ticker Push, and a second status command while that push still waits for its reply (held 1.5 s, inside the 5 s) sends none (the mock counts exactly one push in the 5.4 s after); the payment is queued (no new "Ticker Push timed out" line)',
+          !!held && !!timedOut && !!lateRun && !!paidHeld && pushesAfter === pushesBefore + 1 && owedAfter?.length === 0,
+          JSON.stringify({ held: !!held, timedOut: !!timedOut, lateRun: !!lateRun, paidHeld: !!paidHeld, pushed: pushesAfter - pushesBefore, owedLines: owedAfter }));
       }
 
       // An older push that times out while a newer push is still waiting for its reply owes
@@ -6189,6 +7050,9 @@ async function testAdapterResults() {
 const PRELOAD_FAKE_FETCH = resolve(__dirname, 'tools', 'fake-fetch-preload.cjs');
 const PRELOAD_CRASH = resolve(__dirname, 'tools', 'crash-preload.cjs');
 const PRELOAD_GUARD_ERROR = resolve(__dirname, 'tools', 'guard-error-preload.cjs');
+const PRELOAD_RENAME_LOG = resolve(__dirname, 'tools', 'rename-log-preload.cjs');
+// How many times a save tries to rename its temp file over config.json (row 5.4's check).
+const RENAME_TRIES = Number((/\nconst RENAME_TRIES = (\d+);/.exec(readFileSync(resolve(__dirname, 'zipper-sidecar.mjs'), 'utf-8').replace(/\r\n/g, '\n')) || [])[1]);
 // Fake keys, each long enough to be redacted (8 characters or more). They share no piece
 // of 8 characters with each other or with anything else a sidecar prints (the folders here
 // are named zipper-verify-XXXXXX, so a key spelled "...verify-B..." once matched one).
@@ -6745,6 +7609,12 @@ async function testConfigSafety() {
     check(`row 5.2 (ZIP-21): ${kind} is logged to the file ("crash: ${kind}", its key redacted) and the sidecar exits non-zero`,
       !!s.first && s.sc.code === 1 && log.includes(`crash: ${kind}`) && log.includes('zipverify crash with [start.gg key] in it') && !log.includes(FAKE.startgg),
       JSON.stringify({ code: s.sc.code, logged: log.includes(`crash: ${kind}`), redacted: log.includes('[start.gg key]') }));
+    // Finding 35 of the Sprint 12 review: the crash entry, its stack included, is one line,
+    // and the last of the log, so the README's "the reason is the last line there" holds.
+    const lastLine = log.split(/\r\n|\r|\n|\u2028|\u2029/).filter(Boolean).pop() || '';
+    check(`finding 35 (Sprint 12 review): ${kind} is logged on one line, the last of config.log, with its stack on it: it holds the reason and ends "start it again (start-zipper.bat, or the Ticker Sidecar Start action)."`,
+      lastLine.includes(`crash: ${kind}`) && lastLine.includes('zipverify crash with [start.gg key] in it') && lastLine.includes('    at ') && lastLine.endsWith('start it again (start-zipper.bat, or the Ticker Sidecar Start action).'),
+      JSON.stringify({ lastLine: lastLine.length > 240 ? `${lastLine.slice(0, 100)} … ${lastLine.slice(-120)}` : lastLine }));
     // A sidecar that did not crash is stopped here, so it cannot hold the guard port and the
     // bus for the checks after this one (a no-op once it has exited).
     await s.sc.stop();
@@ -6798,6 +7668,153 @@ async function testConfigSafety() {
     const running = { log: sizeOf(b.log), old: sizeOf(b.oldLog), secondLaunchLineMoved: /already running/.test(oldText) };
     check('row 5.2: the running sidecar trims its log again while it runs, once the log passes 1 MB (config.old.log is replaced)',
       running.log >= 0 && running.log < 100000 && running.old >= LOG_TRIM_BYTES && running.secondLaunchLineMoved, JSON.stringify(running));
+    await s.sc.stop();
+    b.remove();
+  }
+
+  // Finding 36 of the Sprint 12 review (the owner's ruling of 2026-11-28): when the log is
+  // to be moved to config.old.log and that cannot be replaced (another program has it open),
+  // the sidecar removes config.old.log and tries the move again; if that fails too, it keeps
+  // the newest half of config.log in place and logs one line that config.old.log could not be
+  // replaced, once per stuck spell, not on every trim. tools/log-stuck-preload.cjs makes the
+  // move fail as Windows does, while the switch file says so: "replace" (a holder that allows
+  // the removal, as tail -f or a Node reader does) or "held" (one that does not), and notes
+  // each try. Last, on Windows, a real handle on config.old.log from this process.
+  {
+    const PRELOAD_LOG_STUCK = resolve(__dirname, 'tools', 'log-stuck-preload.cjs');
+    const b = await box(goodCfg());
+    const stuckFile = join(TMP_DIR, 'log-stuck-6j');
+    const notesFile = join(TMP_DIR, 'log-stuck-notes-6j');
+    rmSync(stuckFile, { force: true });
+    rmSync(notesFile, { force: true });
+    writeFileSync(b.oldLog, 'OLD-LOG-MARKER\n');
+    const s = await startIn('log-stuck sidecar [6j]', b, { env: { ZIPPER_TEST_LOG_STUCK: stuckFile, ZIPPER_TEST_LOG_STUCK_NOTES: notesFile }, preload: [PRELOAD_LOG_STUCK] });
+    const notes = () => { try { return readFileSync(notesFile, 'utf-8').split('\n').filter(Boolean); } catch { return []; } };
+    // About 1.1 MB of numbered lines, so the test can tell which ones were kept.
+    const fill = (tag) => {
+      const lines = [];
+      for (let i = 0, n = 0; n < LOG_TRIM_BYTES * 1.1; i++) { const l = `${tag} filler line ${String(i).padStart(6, '0')}, nothing else`; lines.push(l); n += l.length + 1; }
+      appendFileSync(b.log, `${lines.join('\n')}\n`);
+      return lines;
+    };
+    const STUCK = 'config.old.log could not be replaced';
+    const stuckLogged = () => s.sc.out.split(/\r?\n/).filter((l) => l.includes(STUCK)).length;
+    const trigger = (tag) => s.after('zvUnknownCommand', tag, (st) => /zvUnknownCommand/.test(st.commandNotice || ''));
+    const results = {};
+    try {
+      // "replace": the move fails while config.old.log is there; its removal works, so the
+      // second move goes through, and config.old.log holds the lines that were in config.log.
+      {
+        writeFileSync(stuckFile, 'replace');
+        const n0 = notes().length;
+        const lines = fill('R');
+        await trigger('r');
+        const small = await waitFor(() => sizeOf(b.log) < 100000, 4000, 50);
+        let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
+        const tries = notes().slice(n0);
+        results.replace = (!!small && !old.includes('OLD-LOG-MARKER') && old.includes(`${lines[lines.length - 1]}\n`) && JSON.stringify(tries) === JSON.stringify(['rename EPERM', 'unlink ok', 'rename ok']) && stuckLogged() === 0)
+          || JSON.stringify({ log: sizeOf(b.log), oldKeptMarker: old.includes('OLD-LOG-MARKER'), tries, stuck: stuckLogged() });
+      }
+      // "held": the move and the removal both fail. config.log keeps its newest half, cut at a
+      // line, config.old.log is left as it was, and the one line is logged.
+      {
+        writeFileSync(stuckFile, 'held');
+        const oldBefore = bytes(b.oldLog);
+        const n0 = notes().length;
+        const lines = fill('H');
+        await trigger('h');
+        const cut = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
+        const log = logOf(b);
+        const firstLine = log.split('\n')[0];
+        const tries = notes().slice(n0);
+        results.held = (!!cut && /^H filler line \d{6}, nothing else$/.test(firstLine) && log.includes(`${lines[lines.length - 1]}\n`) && !log.includes(`${lines[0]}\n`)
+          && same(bytes(b.oldLog), oldBefore) && JSON.stringify(tries) === JSON.stringify(['rename EPERM', 'unlink EBUSY', 'rename EPERM']) && stuckLogged() === 1 && log.includes(STUCK))
+          || JSON.stringify({ log: sizeOf(b.log), firstLine: firstLine.slice(0, 60), oldSame: same(bytes(b.oldLog), oldBefore), tries, stuck: stuckLogged() });
+        // Still held: trimmed again, and the line is not logged again.
+        fill('H2');
+        await trigger('h2');
+        const again = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
+        results.heldAgain = (!!again && logOf(b).includes('H2 filler line') && stuckLogged() === 1) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
+      }
+      // The holder lets go: the next trim moves the log as usual (the spell is over)...
+      {
+        rmSync(stuckFile, { force: true });
+        const lines = fill('E');
+        await trigger('e');
+        const small = await waitFor(() => sizeOf(b.log) < 100000, 4000, 50);
+        let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
+        results.letGo = (!!small && old.includes(`${lines[lines.length - 1]}\n`) && logOf(b).includes('the log passed 1 MB') && stuckLogged() === 1)
+          || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged() });
+      }
+      // ...and a new spell logs its own line.
+      {
+        writeFileSync(stuckFile, 'held');
+        fill('N');
+        await trigger('n');
+        const cut = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
+        results.newSpell = (!!cut && stuckLogged() === 2) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
+        rmSync(stuckFile, { force: true });
+      }
+      // Windows: a real handle on config.old.log, opened by this process (Node opens a file
+      // with delete sharing, as tail -f's does), blocks the plain move; the log is moved or
+      // cut all the same.
+      if (process.platform === 'win32') {
+        const fd = openSync(b.oldLog, 'r');
+        try {
+          const lines = fill('W');
+          await trigger('w');
+          const done = await waitFor(() => sizeOf(b.log) < LOG_TRIM_BYTES / 2 + 4096, 4000, 50);
+          let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
+          results.realHandle = (!!done && (old.includes(`${lines[lines.length - 1]}\n`) || stuckLogged() === 3))
+            || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged(), tries: notes().slice(-3) });
+        } finally {
+          closeSync(fd);
+        }
+      }
+    } finally {
+      rmSync(stuckFile, { force: true });
+      await s.sc.stop();
+      b.remove();
+    }
+    check('finding 36 (Sprint 12 review): when config.old.log cannot be replaced, the sidecar removes it and moves the log again (tools/log-stuck-preload.cjs, "replace"); when that fails too ("held") it keeps the newest half of config.log in place, cut at a line, leaves config.old.log as it was, and logs "config.old.log could not be replaced" once per stuck spell (not again at the next trim; again in a new spell after a move went through)' + (process.platform === 'win32' ? '; and a real handle on config.old.log from another process does not leave config.log over 1 MB' : ''),
+      Object.values(results).length === (process.platform === 'win32' ? 6 : 5) && Object.values(results).every((v) => v === true), JSON.stringify(results));
+  }
+
+  // Finding 33 of the Sprint 12 review (the owner's ruling of 2026-11-28): a tournament URL
+  // longer than 2048 characters. One in config.json is dropped as the file loads, with a
+  // configWarning (as a saved logo that breaks its rule is); a setUrl with one is refused in
+  // fixed words that never quote it, and the URL set stays: nothing saved, nothing pushed. A
+  // URL of exactly 2048 characters is taken. Every URL here names no platform, so nothing
+  // is fetched.
+  {
+    const URL_LIMIT = 2048;
+    const savedLong = `https://zipper.invalid/${'z'.repeat(5000)}`;
+    const b = await box(goodCfg({ tournamentUrl: savedLong }));
+    const s = await startIn('long URL sidecar [6j]', b);
+    const loaded = { url: s.first?.url ?? null, configWarning: s.first?.configWarning ?? null, logged: logOf(b).includes(CONFIG_MSG.urlDropped) };
+    check('finding 33 (Sprint 12 review): a tournamentUrl longer than 2048 characters in config.json is dropped as the file loads: no URL set, and configWarning says so in its fixed sentence (and the log)',
+      loaded.url === null && loaded.configWarning === CONFIG_MSG.urlDropped && loaded.logged, JSON.stringify({ ...loaded, url: loaded.url && `${loaded.url.length} characters` }));
+    const set = await s.after('setUrl', SAFE_STUB, (st) => st.url === SAFE_STUB);
+    const savedSet = await savedConfig(b.cfg, (c) => c.tournamentUrl === SAFE_STUB);
+    const tooLong = `https://zipper.invalid/${'a'.repeat(URL_LIMIT)}`;
+    const at = client.events.length;
+    const refused = await s.after('setUrl', tooLong);
+    const pushed = client.events.slice(at).filter(isUpdate).length;
+    // A command that saves, so the file read after it shows whether the refused one saved.
+    const later = await s.after('setCapsText', '@AfterLongUrl', (st) => st.caps?.text === '@AfterLongUrl');
+    const savedLater = await savedConfig(b.cfg, (c) => c.caps?.text === '@AfterLongUrl');
+    const statusText = s.statuses().slice(-3).join('\n');
+    const r = { set: set?.url === SAFE_STUB && savedSet?.tournamentUrl === SAFE_STUB, url: refused?.url === SAFE_STUB ? 'kept' : (refused?.url ?? null) && `${String(refused.url).length} characters`,
+      notice: refused?.commandNotice ?? null, pushed, saved: savedLater?.caps?.text === '@AfterLongUrl' ? (savedLater.tournamentUrl === SAFE_STUB ? 'kept' : `${String(savedLater.tournamentUrl).length} characters`) : null,
+      quoted: statusText.includes('aaaaaaaaaa'), warning: later?.configWarning ?? null };
+    check('finding 33 (Sprint 12 review): a setUrl longer than 2048 characters is refused with "Tournament URL not changed: it is longer than 2048 characters" in commandNotice, never quoting it; the URL set stays, nothing is pushed or saved, and the load warning stays',
+      r.set && r.url === 'kept' && r.notice === MSG.urlTooLong && pushed === 0 && r.saved === 'kept' && !r.quoted && r.warning === CONFIG_MSG.urlDropped, JSON.stringify(r));
+    const exact = `https://zipper.invalid/${'b'.repeat(URL_LIMIT - 'https://zipper.invalid/'.length)}`;
+    const taken = await s.after('setUrl', exact, (st) => st.url === exact);
+    const savedExact = await savedConfig(b.cfg, (c) => c.tournamentUrl === exact);
+    check('finding 33: a setUrl of exactly 2048 characters is taken and saved',
+      exact.length === URL_LIMIT && taken?.url === exact && taken.commandNotice === '' && savedExact?.tournamentUrl === exact,
+      JSON.stringify({ length: exact.length, taken: taken?.url === exact, notice: taken?.commandNotice ?? null, saved: savedExact?.tournamentUrl === exact }));
     await s.sc.stop();
     b.remove();
   }
@@ -7274,6 +8291,109 @@ async function testConfigSafety() {
     b.remove();
   }
 
+  // Finding 2 of the Sprint 12 review: JSON can carry an object whose own toString is not a
+  // function ({"toString":1}), and String() and Number() throw on it. It must not end the
+  // sidecar, from any client of the bus: in a setOptions number it reads as no number (the
+  // setting kept), in a setMessage `enabled` as off, and a ticker:command broadcast whose
+  // command or value cannot be read as text (a Ticker Push payload made to look like one,
+  // and its replay at a page's connect) is dropped with one line in the log.
+  {
+    const b = await box(goodCfg());
+    const s = await startIn('crafted values sidecar [6j]', b);
+    const crashed = () => s.sc.gone() || /crash: /.test(logOf(b));
+    const opts = await s.after('setOptions', '{"maxItems":{"toString":1},"topN":3}', (st) => st.topN === 3);
+    check('finding 2 (Sprint 12 review): setOptions with a maxItems of {"toString":1} (an own toString that is not a function) does not end the sidecar: that maxItems reads as no number (kept at 20), and the topN beside it applies (3)',
+      !crashed() && opts?.maxItems === 20 && opts?.topN === 3, JSON.stringify({ exited: s.sc.gone(), code: s.sc.code, maxItems: opts?.maxItems ?? null, topN: opts?.topN ?? null }));
+    await s.after('setMessage', JSON.stringify({ text: 'zv crafted', enabled: true }), (st) => st.message?.enabled === true);
+    const msg = await s.after('setMessage', '{"enabled":{"toString":1}}', (st) => st.message?.enabled === false);
+    check('finding 2: setMessage with an enabled of {"toString":1} does not end the sidecar: it reads as off, as any value but on, true, 1 or yes does',
+      !crashed() && msg?.message?.enabled === false, JSON.stringify({ exited: s.sc.gone(), code: s.sc.code, enabled: msg?.message?.enabled ?? null }));
+    // Ticker Push checks only a payload's braces, so this one is stored and broadcast, and
+    // broadcast again to every client at a page's connect (a Ticker Push with no payload).
+    const push = (tickerPayload) => client.ws.send(JSON.stringify({ request: 'DoAction', id: 'jx', action: { name: 'Ticker Push' }, args: tickerPayload === undefined ? {} : { tickerPayload } }));
+    const droppedLines = (from) => (s.sc.out.slice(from).match(/a ticker:command was ignored: its command or value cannot be read as text/g) || []).length;
+    const outAt = s.sc.out.length;
+    push('{"type":"ticker:command","command":"status","value":{"toString":1}}');
+    push('{"type":"ticker:command","command":{"toString":1},"value":""}');
+    push(); // a page's connect: the second one, stored, is broadcast again
+    const dropped = await waitFor(() => droppedLines(outAt) === 3, 4000, 50);
+    const alive = await s.after('status');
+    check('finding 2: a ticker:command broadcast whose value, or whose command, is {"toString":1} (a crafted Ticker Push payload, and its replay at a page\'s connect) does not end the sidecar: each of the three is dropped with one fixed line in the log, and the sidecar still answers a status',
+      !crashed() && !!dropped && !!alive, JSON.stringify({ exited: s.sc.gone(), code: s.sc.code, droppedLines: droppedLines(outAt), answered: !!alive }));
+    // The payload the mock stores is the sidecar's again, so no later client is sent the
+    // crafted one.
+    const atRestore = client.events.length;
+    await s.after('setCapsText', 'zv restored', (st) => st.caps?.text === 'zv restored');
+    await s.since(atRestore, (d) => isUpdate(d) && d.caps?.text === 'zv restored');
+    await s.sc.stop();
+    b.remove();
+  }
+  // ...and from config.json: each field read as text or as a number, given {"toString":1}
+  // (or an array of one), falls back as one that reads as nothing does, instead of ending
+  // the sidecar at every start. A logo is dropped with the warning a logo that fails the rule
+  // gives.
+  {
+    const odd = { toString: 1 };
+    const b = await box(goodCfg({ tournamentUrl: odd, pollIntervalMs: odd, maxItems: odd, topN: [odd], caps: { text: odd, logo: odd }, message: { text: odd, enabled: false } }));
+    const s = await startIn('crafted config sidecar [6j]', b);
+    const f = s.first;
+    check('finding 2: a config.json whose tournamentUrl, pollIntervalMs, maxItems, topN, caps text, caps logo and message text are each {"toString":1} (or an array of one) does not end the sidecar at start: no URL, the default interval and items (30000 ms, 20), topN 0, no caps text, no message text, and the logo is dropped with its configWarning',
+      !!f && !s.sc.gone() && !/crash: /.test(logOf(b)) && f.url === null && f.intervalMs === 30000 && f.maxItems === 20 && f.topN === 0 && f.caps?.text === '' && f.caps?.logo === '' && f.message?.text === ''
+        && (f.configWarning || '').includes('the saved logo was dropped'),
+      JSON.stringify({ exited: s.sc.gone(), code: s.sc.code, first: f && { url: f.url, intervalMs: f.intervalMs, maxItems: f.maxItems, topN: f.topN, caps: f.caps, message: f.message?.text, configWarning: f.configWarning } }));
+    await s.sc.stop();
+    b.remove();
+  }
+
+  // Finding 4 of the Sprint 12 review: an address ws cannot use throws before any socket is
+  // made: SB_WS_PORT with a port out of range (SB_WS_URL empty, so the port is used), or
+  // SB_WS_URL with a #fragment. The sidecar names it in its log once, with SB_WS_URL and
+  // SB_WS_PORT, and goes on (it retries every 3 s, and never connects, so no status is waited
+  // for). Two sidecars at once, each on a guard port of its own. Once both lines are in, a
+  // 4.5 s wait takes in at least one more try of each, which must add no line.
+  {
+    const cases = [
+      ['a port out of range', { SB_WS_URL: '', SB_WS_PORT: '80800' }, 'Invalid URL', GUARD_PORT],
+      ['a #fragment', { SB_WS_URL: `ws://127.0.0.1:${WS_PORT}/#zv` }, 'fragment identifier', NOSTUB_GUARD_PORT],
+    ];
+    const runs = [];
+    for (const [what, env, words, guard] of cases) {
+      const b = await box(goodCfg());
+      runs.push({ what, words, b, sc: startSidecar(`bad address sidecar (${what}) [6j]`, { ZIPPER_CONFIG: b.cfg, ZIPPER_GUARD_PORT: String(guard), ...env }) });
+    }
+    const linesOf = (r) => logOf(r.b).split(/\r?\n/).filter((l) => /address .* cannot be used/.test(l));
+    const seen = await waitFor(() => runs.every((r) => linesOf(r).length > 0), 6000, 50);
+    if (seen) await sleep(4500);
+    for (const r of runs) {
+      const lines = linesOf(r);
+      check(`finding 4 (Sprint 12 review): an address ws cannot use (${r.what}) is named in the log once, with the reason ("${r.words}") and SB_WS_URL and SB_WS_PORT, and not again on the tries after it; the sidecar keeps running`,
+        !!seen && lines.length === 1 && lines[0].includes(r.words) && lines[0].includes('SB_WS_URL') && lines[0].includes('SB_WS_PORT') && !r.sc.gone(),
+        JSON.stringify({ lines, exited: r.sc.gone(), logTail: logOf(r.b).split(/\r?\n/).filter(Boolean).slice(-3) }));
+    }
+    for (const r of runs) { await r.sc.stop(); r.b.remove(); }
+  }
+
+  // Finding 35 of the Sprint 12 review: a line break or any other control character, U+2028
+  // or U+2029 in what a line logs (here a command's value, as any client of the bus can send
+  // it) is written as a space, so no value can start a line of its own in config.log or on the
+  // console. The value is 103 characters, inside the line's cut to 120.
+  {
+    const b = await box(goodCfg());
+    const s = await startIn('log lines sidecar [6j]', b);
+    const forged = 'x\n[2026-11-28T20:00:00.000Z] crash: a\r\n[2026-11-28T20:00:01.000Z] crash: b\u2028[2026-11-28T20:00:02.000Z] c';
+    await s.after('setInterval', forged);
+    const physical = (text) => text.split(/\r\n|\r|\n|\u2028|\u2029/);
+    const lines = [...physical(logOf(b)), ...physical(s.sc.out)];
+    const forgedLines = lines.filter((l) => l.startsWith('[2026-11-28T20:00:0'));
+    const commandLines = lines.filter((l) => l.includes('command: setInterval x'));
+    check('finding 35 (Sprint 12 review): a command value with line breaks (\\n, \\r\\n) and U+2028 starts no line of its own in config.log or on the console: the forged lines stay on the command\'s one line, each break written as a space',
+      forgedLines.length === 0 && commandLines.length === 2
+        && commandLines.every((l) => l.endsWith('command: setInterval x [2026-11-28T20:00:00.000Z] crash: a  [2026-11-28T20:00:01.000Z] crash: b [2026-11-28T20:00:02.000Z] c')),
+      JSON.stringify({ forgedLines, commandLines }));
+    await s.sc.stop();
+    b.remove();
+  }
+
   client.ws.close();
 }
 
@@ -7325,7 +8445,8 @@ async function testConfigHeld({ box, startIn, logOf, client, goodCfg }) {
   // looked at the file, before its in-place write) is looked for again, and kept.
   {
     const b = await box(goodCfg());
-    const s = await startIn('config held sidecar [6j]', b);
+    const renameLog = join(b.dir, 'renames.log');
+    const s = await startIn('config held sidecar [6j]', b, { env: { ZIPPER_TEST_RENAME_LOG: renameLog }, preload: [PRELOAD_RENAME_LOG] });
     const h = holdFile(b.cfg);
     const held = await h.ready();
     await s.after('setCapsText', '@InPlace', (x) => x.caps?.text === '@InPlace');
@@ -7335,20 +8456,29 @@ async function testConfigHeld({ box, startIn, logOf, client, goodCfg }) {
     check('row 5.1: while another program holds config.json (every rename over it fails with EPERM), a save writes it in place: it holds the new setting, no temp file is left, and no warning',
       held && inPlace?.caps?.text === '@InPlace' && !existsSync(b.tmp) && settled?.configWarning === '',
       JSON.stringify({ held, saved: inPlace?.caps?.text ?? null, tmp: existsSync(b.tmp), configWarning: settled?.configWarning ?? null }));
+    // The hand edit is written once the save has tried its first rename (finding 31 of the
+    // Sprint 12 review): its first look at the file comes before that, so the edit can only
+    // be caught by the look after the renames, which every rename being tried shows
+    // (tools/rename-log-preload.cjs notes each one). No fixed wait: a first look that is
+    // slow to come only delays the edit.
+    const renames = () => { try { return readFileSync(renameLog, 'utf-8').split('\n').filter(Boolean).length; } catch { return 0; } };
+    const renamesBefore = renames();
     const at = client.events.length;
     s.cmd('setCapsText', '@HeldEdit');
     const saving = await waitFor(() => existsSync(b.tmp), 3000, 2); // the save has begun
-    await sleep(150); // past its first look at the file, inside the retries of its rename
+    const firstTry = await waitFor(() => (renames() > renamesBefore ? renames() - renamesBefore : null), 3000, 2);
     let edited = null;
     try { edited = JSON.parse(readFileSync(b.cfg, 'utf-8')); } catch {}
     const handText = JSON.stringify({ ...(edited || {}), milestones: { followers: 100, subs: 0, tips: 0, cheers: 0 } }, null, 2) + '\n';
     writeFileSync(b.cfg, handText);
+    const triesAtEdit = renames() - renamesBefore;
     const warned = statusOf(await s.since(at, (d) => statusOf(d)?.configWarning === CONFIG_MSG.handEdit, 4000));
-    await waitFor(() => !existsSync(b.tmp), 3000, 25);
-    await sleep(200);
-    check('row 5.4: a hand edit that lands while a save waits on the held file is not written over by its in-place write: config.json keeps the edit byte for byte, and configWarning says it was edited',
-      !!saving && !!warned && readFileSync(b.cfg, 'utf-8') === handText,
-      JSON.stringify({ saving: !!saving, warned: !!warned, kept: readFileSync(b.cfg, 'utf-8') === handText }));
+    // The temp file goes last, in the save's finally: once it is gone the save has ended.
+    const ended = await waitFor(() => !existsSync(b.tmp), 3000, 25);
+    const triesAfter = renames() - renamesBefore;
+    check(`row 5.4: a hand edit that lands while a save waits on the held file is not written over by its in-place write: written after the save's first rename (so after its first look), it is caught by the look after all ${RENAME_TRIES} renames failed; config.json keeps the edit byte for byte, and configWarning says it was edited`,
+      !!saving && typeof firstTry === 'number' && firstTry >= 1 && triesAtEdit < RENAME_TRIES && !!ended && triesAfter === RENAME_TRIES && !!warned && readFileSync(b.cfg, 'utf-8') === handText,
+      JSON.stringify({ saving: !!saving, firstTry, triesAtEdit, triesAfter, renameTries: RENAME_TRIES, warned: !!warned, kept: readFileSync(b.cfg, 'utf-8') === handText }));
     await h.release();
     await s.sc.stop();
     b.remove();
@@ -7698,6 +8828,80 @@ async function testMilestones() {
   }
 
   await sc.stop();
+
+  // Finding 6 of the Sprint 12 review (the owner's ruling of 2026-11-28): the step a
+  // threshold was reached under is saved beside it (milestoneSteps), and the first check
+  // after the step changes only records, silently. A metric switched off (0) and on again
+  // with its step keeps today's catch-up, and a config.json with no saved steps behaves as
+  // before. Each sidecar here starts on a file of its own making, against the same mock; the
+  // mock answers its first request only once that sidecar's status is on the bus.
+  {
+    const stepCfg = join(TMP_DIR, 'config-milestone-steps.json');
+    const base = { tournamentUrl: null, autoStart: false, autoSchedule: false, streamElements: { jwtToken: jwt, pollSeconds: 5 } };
+    const startOn = async (label, body, count) => {
+      await writeFile(stepCfg, JSON.stringify({ ...base, ...body }), 'utf-8');
+      followers = count;
+      seSubs = { 'subscriber-total': { count: 30 } };
+      seOpen = false;
+      const announcedBefore = (await stats()).announceCount;
+      const at = client.events.length;
+      const s2 = startSidecar(label, { ZIPPER_CONFIG: stepCfg, ZIPPER_GUARD_PORT: String(SE_GUARD_PORT), ZIPPER_SE_BASE: `http://127.0.0.1:${SE_PORT}` });
+      const since2 = sinceOn(client, s2);
+      const up = await since2(at, (d) => isStatus(d) && parseStatus(d).se?.configured === true, 5000);
+      const n0 = seAnswered;
+      seOpen = true;
+      return { s2, since2, at, announcedBefore, up: !!up, n0 };
+    };
+    const announcedSince = (at) => client.events.slice(at).filter((d) => d.type === 'ticker:announce').map((d) => d.text);
+    const followersOnly = { milestones: { followers: 10 }, milestoneState: { followers: 300 }, milestoneKeys: { followers: 'follower-total' } };
+    try {
+      // A lowered step: 300 saved under 100, the step now 10, the counter at 345.
+      {
+        const r = await startOn('milestone step sidecar (step lowered) [7]', { ...followersOnly, milestoneSteps: { followers: 100 } }, 345);
+        const saved = await savedConfig(stepCfg, (c) => c.milestoneState?.followers === 340 && c.milestoneSteps?.followers === 10, 8000);
+        const announced = announcedSince(r.at);
+        const crossed = /milestone: followers crossed/.test(r.s2.out);
+        check('finding 6 (Sprint 12 review): after a restart with a lowered step (100 to 10, 300 saved, the counter at 345), the first check records 340 silently and saves the step beside it (milestoneSteps 10): no "340 followers" announcement, no "crossed" line',
+          r.up && saved?.milestoneState?.followers === 340 && saved?.milestoneSteps?.followers === 10 && announced.length === 0 && !crossed && (await stats()).announceCount === r.announcedBefore,
+          JSON.stringify({ up: r.up, state: saved?.milestoneState, steps: saved?.milestoneSteps ?? null, announced, crossed }));
+        await r.s2.stop();
+      }
+      // A config.json from before the fix (no steps saved): as before, and the step is saved.
+      {
+        const r = await startOn('milestone step sidecar (no saved step) [7]', followersOnly, 345);
+        const ann = await r.since2(r.at, (d) => d.type === 'ticker:announce' && /^340 followers/.test(d.text), 8000);
+        const saved = await savedConfig(stepCfg, (c) => c.milestoneState?.followers === 340 && c.milestoneSteps?.followers === 10, 4000);
+        check('finding 6: a config.json with no saved steps (from before the fix) behaves as before at its first check (300 saved, step 10, the counter at 345: "340 followers" is announced), and the step is saved beside the threshold from then on',
+          r.up && !!ann && saved?.milestoneState?.followers === 340 && saved?.milestoneSteps?.followers === 10,
+          JSON.stringify({ up: r.up, announced: !!ann, state: saved?.milestoneState, steps: saved?.milestoneSteps ?? null }));
+        await r.s2.stop();
+      }
+      // Switched off (0) and on again with the same step: the saved step survives the time
+      // off and every save meanwhile, and the first check catches up as it does today.
+      {
+        const off = await startOn('milestone step sidecar (followers off) [7]', {
+          milestones: { followers: 0, subs: 25 }, milestoneState: { followers: 300, subs: 25 },
+          milestoneKeys: { followers: 'follower-total', subs: 'subscriber-total' }, milestoneSteps: { followers: 100, subs: 25 },
+        }, 812);
+        const polled = await waitFor(() => seAnswered > off.n0, 8000, 50); // a check ran with followers off
+        client.ws.send(JSON.stringify({ request: 'DoAction', id: 'm', action: { name: 'Ticker Command' }, args: { command: 'setAutoSchedule', value: 'on' } }));
+        const whileOff = await savedConfig(stepCfg, (c) => c.autoSchedule === true, 4000);
+        await off.s2.stop();
+        const keptOff = !!polled && whileOff?.autoSchedule === true && whileOff?.milestoneSteps?.followers === 100 && whileOff?.milestoneState?.followers === 300;
+        const on = await startOn('milestone step sidecar (followers on again) [7]', { ...(whileOff || {}), ...base, autoSchedule: true, milestones: { followers: 100, subs: 25 } }, 812);
+        const ann = await on.since2(on.at, (d) => d.type === 'ticker:announce' && /^800 followers/.test(d.text), 8000);
+        const saved = await savedConfig(stepCfg, (c) => c.milestoneState?.followers === 800, 4000);
+        check('finding 6: a metric switched off (step 0) and on again with the same step keeps today\'s catch-up: its saved step (100) and threshold (300) survive a check and a save while it is off, and the first check after it is on again announces "800 followers" (the counter at 812) and saves 800',
+          off.up && keptOff && on.up && !!ann && saved?.milestoneState?.followers === 800 && saved?.milestoneSteps?.followers === 100,
+          JSON.stringify({ polledWhileOff: !!polled, whileOff: whileOff && { autoSchedule: whileOff.autoSchedule, state: whileOff.milestoneState, steps: whileOff.milestoneSteps ?? null }, announced: !!ann, state: saved?.milestoneState, steps: saved?.milestoneSteps ?? null }));
+        await on.s2.stop();
+      }
+    } finally {
+      seOpen = true;
+      await rm(stepCfg, { force: true });
+    }
+  }
+
   client.ws.close();
   await rm(cfgPath, { force: true });
 }
@@ -7841,6 +9045,10 @@ function testDocsSweep() {
   // not a number reads, its examples (JSON values, as the doc backticks them) are run
   // through it.
   const fnOf = (src, name) => { const i = src.indexOf(`function ${name}(`); const j = i < 0 ? -1 : src.indexOf('\n}\n', i); return j < 0 ? '' : src.slice(i, j + 2); };
+  // The receive handler: only a ticker:command goes on, its command and value read as text
+  // (String(), as before; a broadcast where that throws is dropped with a log line: finding 2
+  // of the Sprint 12 review), and both handed to dispatch().
+  const handlerDispatches = /if \(d\.type !== 'ticker:command'\) return;\n(?:[ \t]*\/\/[^\n]*\n)*[ \t]*let command, value;\n[ \t]*try \{ command = String\(d\.command \?\? ''\); value = String\(d\.value \?\? ''\); \}\n[ \t]*catch \{ log\('[^'\n]+'\); return; \}\n[ \t]*dispatch\(command, value\);\n/.test(sidecar);
   let sidecarClamp = null;
   try { sidecarClamp = new Function(`${fnOf(sidecar, 'clampInt')}\nreturn clampInt;`)(); } catch { sidecarClamp = null; }
   const jsonOf = (t) => { try { return { ok: true, v: JSON.parse(t) }; } catch { return { ok: false }; } };
@@ -7927,7 +9135,7 @@ function testDocsSweep() {
         && protocol.includes('A StreamElements poll sends none of its own: its `se` fields go out with the next status.')
         && !protocol.includes('after every command but its own `__status` echo')
         && sidecar.includes("const folded = command.toLowerCase();\n  if (folded === '__status') return;")
-        && sidecar.includes("if (d.type !== 'ticker:command') return;\n      dispatch(String(d.command ?? ''), String(d.value ?? ''));")
+        && handlerDispatches
         && sidecar.includes('if (!name) { refuse(`unknown command')
         && commandNames.length >= 16 && commandNames.every((n) => /pushStatus\(\)|refuse\(|applyMessageChange\(\)|startPolling\(\)|stopPolling\(\)/.test(caseBody(n)))
         && ['function startPolling() {', 'function stopPolling() {', 'function applyMessageChange() {', 'function refuse(text) {'].every((f) => between(sidecar, f, '\n}\n').includes('pushStatus();')),
@@ -7955,7 +9163,7 @@ function testDocsSweep() {
         const KEEP = -7; // clampInt's fallback: the setting kept (outside every range)
         const as = (v, [lo, hi]) => sidecarClamp(v, lo, hi, KEEP);
         const zeros = ticks(m[3]).map(jsonOf), keeps = ticks(m[7]).map(jsonOf), one = jsonOf(m[5]);
-        return single && sidecar.includes("dispatch(String(d.command ?? ''), String(d.value ?? ''));")
+        return single && handlerDispatches
           && sidecar.includes("function parseJson(v) {\n  try { return JSON.parse(String(v ?? '')); } catch { return null; }")
           && as(m[1], tn) === KEEP && as('', tn) === Number(m[2]) && as('12', tn) === 12
           && zeros.length >= 4 && zeros.every((j) => j.ok && as(j.v, tn) === Number(m[4]))
@@ -7986,7 +9194,7 @@ function testDocsSweep() {
       // The settings' ranges and defaults in the status, as adoptConfig reads config.json and
       // as the sidecar starts with none.
       defaults: (() => {
-        const lim = (field) => { const x = new RegExp(`\\b${field}: clampInt\\(parsed\\.${field}, (\\w+), (\\d+), (\\d+)\\)`).exec(adoptBody); return x ? [x[1] === 'MIN_INTERVAL_MS' ? first(/const MIN_INTERVAL_MS = (\d+);/, sidecar) : x[1], x[2], x[3]] : null; };
+        const lim = (field) => { const x = new RegExp(`\\b${field}: configInt\\(parsed\\.${field}, (\\w+), (\\d+), (\\d+)\\)`).exec(adoptBody); return x ? [x[1] === 'MIN_INTERVAL_MS' ? first(/const MIN_INTERVAL_MS = (\d+);/, sidecar) : x[1], x[2], x[3]] : null; };
         const iv = lim('pollIntervalMs'), mi = lim('maxItems'), tn = lim('topN');
         return !!iv && !!mi && !!tn && tn[2] === '0'
           && configInit.includes(`\n  pollIntervalMs: ${iv[2]},`) && configInit.includes(`\n  maxItems: ${mi[2]},`) && configInit.includes(`\n  topN: ${tn[2]},`)
@@ -8119,7 +9327,7 @@ function testDocsSweep() {
   // The README.
   {
     const adopt = between(sidecar, 'function adoptConfig(parsed) {', '\n}\n');
-    const clamp = (field) => { const m = new RegExp(`${field}: clampInt\\(parsed\\.[\\w?.]+, (\\w+), (\\d+), \\d+\\)`).exec(adopt); return m ? [m[1] === 'MIN_INTERVAL_MS' ? first(/const MIN_INTERVAL_MS = (\d+);/, sidecar) : m[1], m[2]] : null; };
+    const clamp = (field) => { const m = new RegExp(`${field}: configInt\\(parsed\\.[\\w?.]+, (\\w+), (\\d+), \\d+\\)`).exec(adopt); return m ? [m[1] === 'MIN_INTERVAL_MS' ? first(/const MIN_INTERVAL_MS = (\d+);/, sidecar) : m[1], m[2]] : null; };
     const r = { interval: clamp('pollIntervalMs'), maxItems: clamp('maxItems'), topN: clamp('topN'), seconds: clamp('pollSeconds'), step: clamp('followers') };
     const settings = Object.values(r).every(Boolean) && readme.includes(`When it loads the file it pulls each number into range without a warning: \`pollIntervalMs\` ${r.interval[0]} to ${r.interval[1]} (milliseconds), \`maxItems\` ${r.maxItems[0]} to ${r.maxItems[1]}, \`topN\` ${r.topN[0]} to ${r.topN[1]}, \`streamElements.pollSeconds\` ${r.seconds[0]} to ${r.seconds[1]}, and each \`milestones\` step ${r.step[0]} to ${r.step[1]}.`);
     const metrics = [...between(sidecar, 'const SE_METRICS = {', '\n};').matchAll(/^ {2}(\w+): \{/gm)].map((m) => m[1]);
@@ -8187,7 +9395,7 @@ function testDocsSweep() {
         const examples = (key) => [...`${protocolRaw}\n${readmeRaw}`.matchAll(new RegExp(`"${key}": \\{ ([^}]*) \\}`, 'g'))].flatMap((x) => [...x[1].matchAll(/"(\w+)":/g)].map((y) => `${key}.${y[1]}`));
         const seJson = examples('streamElements'), msJson = examples('milestones');
         const readmeNames = ticks(between(readme, 'Copy `config.example.json`', 'A key with a space')).filter((t) => /^[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?$/.test(t) && !/\.(?:json|tmp|log|exe|bat|mjs|js)$/.test(t));
-        const pollSecondsDefault = first(/pollSeconds: clampInt\(parsed\.streamElements\?\.pollSeconds, \d+, \d+, (\d+)\)/, adoptBody);
+        const pollSecondsDefault = first(/pollSeconds: configInt\(parsed\.streamElements\?\.pollSeconds, \d+, \d+, (\d+)\)/, adoptBody);
         return keyNames.length === 3 && same(listed, keyNames)
           && named.length >= 3 && named.every((n) => configNames.has(n))
           && saved.length >= 3 && saved.every((n) => configTop.has(n))
@@ -8357,6 +9565,392 @@ function testDocsSweep() {
     check('docs (row 11.1): the action headers say how to give one trigger its own text, that a sub with no name is skipped, that a Stream Deck sets its arguments outside Ticker Command (and that how Run Action carries them was not checked), what the mock copies of Ticker Command, and that Ticker Push is the one way a ticker:update gets out',
       Object.values(headers).every(Boolean), JSON.stringify(headers));
   }
+
+  // Finding 23 of the Sprint 12 review (comments only): the comment over the receive
+  // handler's ticker:command filter names the real echo-loop guard. The sidecar's status
+  // comes back as a ticker:command "__status" and passes the filter; dispatch() drops it.
+  {
+    const handler = between(sidecar, "sbWs.on('message', (raw) => {", "if (d.type !== 'ticker:command') return;");
+    const comment = flat(handler.split('\n').filter((l) => /^\s*\/\//.test(l)).slice(-4).map((l) => l.replace(/^\s*\/\/\s?/, '')).join(' '));
+    check('finding 23 (Sprint 12 review): the comment over the ticker:command filter says the sidecar\'s status comes back as a ticker:command "__status" that passes the filter, and that dispatch()\'s __status check is the echo-loop guard; it no longer calls the status a ticker:status broadcast',
+      !!handler && comment.includes('__status') && comment.includes('dispatch()') && comment.includes('echo-loop guard') && !/ticker:status broadcasts/.test(handler),
+      JSON.stringify({ comment }));
+  }
+
+  // Sprint 12, the second gate's survivors: figures and names in the README, THEMING and
+  // PROTOCOL that no check above compared with the code. Each figure is read from the
+  // constant (or the rule) that holds it and put back into the doc's sentence, so a change
+  // on either side fails its field. Two cannot be read from code as a figure, and their
+  // phrase is pinned beside the rule it describes: gapEnd ("a click inside that gap is
+  // polled when it ends", with armPoll's line that moves a poll to the gap's end) and
+  // systemDll (the DLL the launcher's header names, beside its using line).
+  {
+    const startggSrc = read(join('platforms', 'startgg.js'));
+    const guardedSrc = read(join('platforms', 'guarded-fetch.js'));
+    const launcherCs = cs('ticker-sidecar-start.cs');
+    const bat = read('start-zipper.bat');
+    let engines = null;
+    try { engines = JSON.parse(read('package.json')).engines?.node ?? null; } catch { engines = null; }
+    // A constant's value: `const NAME = 15 * 60000;` and the like (an `export`, or a C#
+    // type before the name, is allowed).
+    const valueOf = (src, name) => {
+      const m = new RegExp(`const (?:int )?${name} = (\\d+(?: \\* \\d+)*);`).exec(src);
+      return m ? m[1].split('*').reduce((a, x) => a * Number(x.trim()), 1) : NaN;
+    };
+    const whole = (n) => Number.isInteger(n) && n > 0;
+    const sec = (ms) => (whole(ms / 1000) ? ms / 1000 : NaN);
+    const min = (ms) => (whole(ms / 60000) ? ms / 60000 : NaN);
+    const list = (names) => `${names.slice(0, -1).map((n) => `\`${n}\``).join(', ')} and \`${names[names.length - 1]}\``;
+    const PAGE_SIZE = valueOf(startggSrc, 'PAGE_SIZE');
+    const MAX_PAGES = valueOf(startggSrc, 'MAX_PAGES');
+    const STANDINGS_MIN = valueOf(startggSrc, 'STANDINGS_MIN');
+    const upcomingMin = min(valueOf(sidecar, 'UPCOMING_WAIT_CAP_MS'));
+    const waitingMin = min(valueOf(sidecar, 'WAITING_POLL_MS'));
+    const requestS = sec(valueOf(guardedSrc, 'REQUEST_TIMEOUT_MS'));
+    const deadlineS = sec(valueOf(sidecar, 'POLL_DEADLINE_MS'));
+    const gapS = sec(valueOf(sidecar, 'MIN_POLL_GAP_MS'));
+    const retryS = sec(valueOf(sidecar, 'PUSH_RETRY_MS'));
+    const maxMb = valueOf(guardedSrc, 'MAX_RESPONSE_BYTES') / 1048576;
+    const probeS = sec(valueOf(controlHtml, 'PROBE_MS'));
+    const fadeS = sec(valueOf(tickerJs, 'FADE_THRESHOLD_MS'));
+    const capMax = first(/\n {2}--ticker-cap-max: (\d+%);/, tickerCss);
+    const sbport = /const n = \/\^\\d\+\$\/\.test\(raw\) \? Number\(raw\) : 0;\n\s*return n >= (\d+) && n <= (\d+) \? n : 0;/.exec(panelCore);
+    const chatCs = (first(/static readonly string\[\] CHAT_ALLOWED = \{([^}]*)\};/, cs('ticker-command.cs')) || '').split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+    const envKeys = [...adoptBody.matchAll(/keysInUse\.\w+ = keyFor\(config\.\w+, '\w+', '(\w+)'\);/g)].map((m) => m[1]);
+    const stubGate = /const STUB_ALLOWED = process\.env\.(\w+) === '(\w+)';/.exec(sidecar);
+    const nodeMin = num(/if %ZIPPER_NODE_MAJOR% LSS (\d+) goto need_node/, bat);
+    const logo = /\n\.cap-left img \{ max-height: calc\(var\(--ticker-height\) - (\d+)px\); max-width: (\d+)px;/.exec(tickerCss);
+    const hMin = num(/if \(h >= (\d+)\) document\.documentElement\.style\.setProperty\('--ticker-height'/, tickerJs);
+    const capOff = first(/\n\.cap \{[^}]*\bdisplay: (\w+);/, tickerCss);
+    const capOn = first(/\n\.cap\.on \{ display: (\w+); \}/, tickerCss);
+    const staticAnim = first(/\n\.track\.static \{ animation: (\w+); \}/, tickerCss);
+    const platformList = first(/- `platform` — the platform of that URL: ((?:`\w+`(?:, | or ))+`\w+`) \(`stub` under the \[Test hook\]\(#test-hook\)\), or `null` when no URL is set or no platform recognises it\./, protocol);
+    const dll = first(/References tab \(next to the Compiling Log\) and add (\S+\.dll) \(browse to/, csHeader('ticker-sidecar-start.cs'));
+    const survivors = {
+      // README
+      capMaxReadme: !!capMax && tickerCss.includes('max-width: var(--ticker-cap-max); }') && readme.includes(`A long text ends in "…" at ${capMax} of the strip's width.`),
+      upcomingReadme: whole(upcomingMin) && readme.includes(`checking again every ${upcomingMin} minutes (or at your poll interval, if that is longer) so a bracket that starts early is picked up`),
+      waitingReadme: whole(waitingMin) && readme.includes(`(every ${waitingMin} minutes if there is no start time, or at your poll interval if that is longer)`),
+      pageSize: whole(PAGE_SIZE) && startggSrc.includes('variables: { slug, page, perPage: PAGE_SIZE,') && readme.includes(`start.gg's sets are read newest first, ${PAGE_SIZE} at a time, and the reading stops once`),
+      pageLimit: whole(MAX_PAGES * PAGE_SIZE) && startggSrc.includes('if (page >= MAX_PAGES) { pollNotice = PAGE_LIMIT_NOTICE; break; }')
+        && readme.includes(`At most ${MAX_PAGES * PAGE_SIZE} sets are read in one poll. When a poll reads all ${MAX_PAGES * PAGE_SIZE} and more remain (with **Top N** on, or when those ${MAX_PAGES * PAGE_SIZE} hold fewer finished sets`),
+      standingsFirst: whole(STANDINGS_MIN) && startggSrc.includes('const standingsFirst = Math.min(STANDINGS_MAX, Math.max(STANDINGS_MIN, top));')
+        && startggSrc.includes('standingsPerPage: page === 1 ? standingsFirst : 1')
+        && readme.includes(`The standings come with the first ${PAGE_SIZE}: ${STANDINGS_MIN} of them, or as many as **Top N** when that is more.`),
+      launchWait: whole(sec(valueOf(launcherCs, 'LAUNCH_WAIT_MS'))) && readme.includes(`whether the sidecar took its port within about ${sec(valueOf(launcherCs, 'LAUNCH_WAIT_MS'))} seconds`),
+      configCuts: (() => {
+        const capsCut = num(/text: textOf\(parsed\.caps\?\.text\)\.slice\(0, (\d+)\),/, adoptBody);
+        return whole(capsCut) && adoptBody.includes('text: textOf(parsed.message?.text).slice(0, MESSAGE_MAX_CHARS),')
+          && readme.includes(`It cuts \`caps.text\` to ${capsCut} characters and \`message.text\` to ${valueOf(sidecar, 'MESSAGE_MAX_CHARS')}.`);
+      })(),
+      redactMin: whole(valueOf(sidecar, 'REDACT_MIN_CHARS')) && sidecar.includes('.filter((f) => f.length >= REDACT_MIN_CHARS)')
+        && readme.includes(`The keys in \`config.json\` and in the two environment variables (${valueOf(sidecar, 'REDACT_MIN_CHARS')} characters or more) are replaced by a label there`),
+      fadeReadme: whole(fadeS) && readme.includes(`When the loop is about to wrap (in ${fadeS} seconds or less), they wait for it and then scroll in from the right.`),
+      sbportReadme: !!sbport && readme.includes(`its address is not a port from ${sbport[1]} to ${sbport[2]} (an empty one too).`),
+      nodeMin: whole(nodeMin) && engines === `>=${nodeMin}` && readme.includes(`Requires Node ≥ ${nodeMin}, Streamer.bot`),
+      chatList: chatCs.length === 5 && !!NUM_WORDS[chatCs.length]
+        && readme.includes(`\`Ticker Command\` relays only ${NUM_WORDS[chatCs.length]} commands from chat: ${list(chatCs)} (in any letter case).`),
+      // The names only, read from the sidecar's text: never a value from the environment.
+      envKeys: envKeys.length === 2 && readme.includes(`A key can also come from the \`${envKeys[0]}\` or \`${envKeys[1]}\` environment variable, used when \`config.json\` has none;`),
+      // Pinned phrase: the gap's end is a rule, not a figure (armPoll moves a poll asked for
+      // inside the gap to its end; nothing drops it). The 15 seconds is MIN_POLL_GAP_MS.
+      gapEnd: whole(gapS) && sidecar.includes('const when = Math.max(at, gapEnd(), holdUntil(), now);')
+        && sidecar.includes('return lastPollEndedAt === null ? 0 : lastPollEndedAt + minPollGapMs;')
+        && readme.includes(`but no poll comes sooner than ${gapS} seconds after the last one (a click inside that gap is polled when it ends).`),
+      // Pinned in part: the DLL is the one the launcher's header names; that its using line
+      // needs it is the compiler's fact, which verify-cs.mjs checks (CS0234 without it).
+      systemDll: !!dll && launcherCs.includes('using System.Net.Sockets;') && readme.includes(`\`Ticker Sidecar Start\` also needs \`${dll}\` added on its References tab`),
+      // THEMING
+      fadeTheming: whole(fadeS) && theming.includes(`New results never cut into the crawl. When the wrap is ${fadeS} seconds away or less, they wait for it.`),
+      capMaxTheming: !!capMax && theming.includes(`It ends in "…" when the cap reaches \`--ticker-cap-max\` (default \`${capMax}\` of the strip).`),
+      sbportTheming: !!sbport && theming.includes(`digits giving ${sbport[1]} to ${sbport[2]}. Any other value, an empty one too, connects to nothing.`),
+      capDisplay: !!capOff && !!capOn && theming.includes(`\`.cap\` is \`display: ${capOff}\` and \`.cap.on\` is \`display: ${capOn}\`.`),
+      logoHeight: !!logo && whole(hMin)
+        && theming.includes(`it is at most the strip's height less ${logo[1]} px tall and ${logo[2]} px wide. So at a height of ${logo[1]} px or less (\`?h=${hMin}\` to \`?h=${logo[1]}\`; \`?h\` below ${hMin} is ignored) the logo shrinks to nothing`),
+      trackStatic: !!staticAnim && theming.includes(`(\`.track.static { animation: ${staticAnim} }\`)`),
+      // PROTOCOL
+      lastErrorLimits: whole(requestS) && whole(deadlineS) && whole(maxMb)
+        && protocol.includes(`a site that took longer than ${requestS} s to answer, a poll that took longer than ${deadlineS} s, or an answer over ${maxMb} MB.`),
+      commandNameMax: whole(valueOf(sidecar, 'COMMAND_NAME_MAX')) && sidecar.includes('const shown = shownName(redact(command));')
+        && protocol.includes(`an unknown command (by its name only, cut to ${valueOf(sidecar, 'COMMAND_NAME_MAX')} characters, never its value)`),
+      probe: whole(probeS) && controlHtml.includes('setInterval(probe, PROBE_MS);') && protocol.includes(`it; \`status\`, which the control page sends every ${probeS} seconds, does not.`),
+      staleWindow: whole(sec(valueOf(panelCore, 'STALE_WINDOW_MS'))) && panelCore.includes('now - newestAt <= STALE_WINDOW_MS')
+        && protocol.includes(`when it arrives within ${sec(valueOf(panelCore, 'STALE_WINDOW_MS'))} seconds of the moment the page applied that newest one.`),
+      testEnvs: whole(requestS) && whole(deadlineS) && whole(gapS) && whole(retryS)
+        && guardedSrc.includes("envLimit('ZIPPER_REQUEST_TIMEOUT_MS', REQUEST_TIMEOUT_MS, 50)") && sidecar.includes("envLimit('ZIPPER_POLL_DEADLINE_MS', POLL_DEADLINE_MS, 50)")
+        && sidecar.includes("envLimit('ZIPPER_MIN_POLL_GAP_MS', MIN_POLL_GAP_MS, 0)") && sidecar.includes("envLimit('ZIPPER_PUSH_RETRY_MS', PUSH_RETRY_MS, 50)")
+        && protocol.includes(`with \`ZIPPER_REQUEST_TIMEOUT_MS\` (${requestS} s per request), \`ZIPPER_POLL_DEADLINE_MS\` (${deadlineS} s per poll) and \`ZIPPER_MIN_POLL_GAP_MS\` (${gapS} s between polls), and the wait before an owed push is retried with \`ZIPPER_PUSH_RETRY_MS\` (${retryS} s).`)
+        && protocol.includes(`without it the sidecar keeps the full limits (${requestS} s, ${deadlineS} s, ${gapS} s and ${retryS} s)`),
+      onePoll: whole(deadlineS) && whole(requestS) && whole(maxMb)
+        && protocol.includes(`**One poll at a time**, with ${deadlineS} s in all. Each request in it has ${requestS} s, until its whole answer is in, and an answer may be at most ${maxMb} MB.`),
+      upcomingCap: whole(upcomingMin) && protocol.includes(`That is the platform's start time when it is near, but never more than ${upcomingMin} minutes after the last poll (or one poll interval, if that is longer).`),
+      // The owed push (the first gate of round 1, finding 5's fix): the 30 s are armed by an
+      // outcome that leaves it owed, unless armed already, and payOwedPush sends nothing while
+      // the newest push waits for its outcome (pushSettled false, up to SEND_OUTCOME_MS).
+      pushRetry: whole(retryS) && whole(probeS) && whole(sec(valueOf(sidecar, 'SEND_OUTCOME_MS')))
+        && sidecar.includes('if (!pushRetryTimer) pushRetryTimer = setTimeout(() => { pushRetryTimer = null; payOwedPush(); }, pushRetryMs);')
+        && sidecar.includes('if (pushOwed && pushSettled && lastPayload && sbWs && sbWs.readyState === WebSocket.OPEN) pushCurrent();')
+        && between(sidecar, 'function pushUpdate(payload) {', '\n}\n').includes('pushSettled = false;')
+        && between(sidecar, 'function pushUpdate(payload) {', '\n}\n').includes('if (seq !== pushSeq) return; // a newer push has been made: its outcome counts, not this one\'s\n    pushSettled = true;')
+        && caseBody('status').includes('payOwedPush();\n      pushStatus();')
+        && protocol.includes(`it is pushed again ${retryS} s after that outcome, and on the next \`status\` command, which the control page sends every ${probeS} s; until a push is queued, that repeats (on each \`status\`, and ${retryS} s after each outcome that leaves it owed, unless the ${retryS} s from an earlier one are still running), and "Ticker Push not found" is still logged only once. A push is never sent again on top of one still on its way: a \`status\`, or the ${retryS} s, that comes while the newest push still waits for its outcome (up to ${sec(valueOf(sidecar, 'SEND_OUTCOME_MS'))} s) sends nothing, since that push carries the whole payload; if it too ends any way but queued, the push stays owed.`)
+        && protocol.includes('| `status` | — | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see')
+        && !protocol.includes('that repeats (every 30 s, and on each `status`)'),
+      platformsExact: !!platformList && same(ticks(platformList).sort(), PLATFORMS.map((p) => p.name).sort()),
+      stubEnv: !!stubGate && protocol.includes(`With \`${stubGate[1]}=${stubGate[2]}\` a stub file may also name a hold file`),
+    };
+    check('docs (Sprint 12, the second gate\'s survivors): every figure and name the README, THEMING and PROTOCOL give for the cap, the auto-start waits, start.gg\'s paging, the launcher\'s wait, the config cuts, the key labels, the wrap, ?sbport, Node, the chat list, the key variables, the poll gap, System.dll, the cap\'s display, the logo\'s height, the static line, the poll limits, the command cut, the status probe, the stamp window, the test settings, the owed push, the platforms and the stub switch is the one the code holds',
+      Object.values(survivors).every(Boolean), JSON.stringify(survivors));
+  }
+
+  // Sprint 12: corrected sentences pinned. Ticker Announce's text for one trigger is set in
+  // an action of its own that runs Ticker Announce (item E; the action's header gives the
+  // steps and why); start-zipper.bat's opening note (item C), its figures read from the bat
+  // and the sidecar; and CHANGELOG sentences that said what the code does not do (finding 22,
+  // finding 24, and the rest of Sprint 11's list), each in its own entry, the old words gone.
+  {
+    const changelog = read('CHANGELOG.md');
+    const entry = (v) => flat(between(changelog, `## [${v}]`, '\n## ['));
+    const whole = (n) => Number.isInteger(n) && n > 0;
+    const bat = read('start-zipper.bat').split('\n');
+    const batNode = num(/if %ZIPPER_NODE_MAJOR% LSS (\d+) goto need_node/, bat.join('\n'));
+    const sbDefault = num(/`ws:\/\/127\.0\.0\.1:\$\{process\.env\.SB_WS_PORT \|\| (\d+)\}\/`/, sidecar);
+    const retryMs = num(/sbReconnectTimer = setTimeout\(\(\) => \{ sbReconnectTimer = null; connectSb\(\); \}, (\d+)\);/, sidecar);
+    const announceHeader = csHeader('ticker-announce.cs');
+    const e32 = entry('1.0.32'), e30 = entry('1.0.30'), e28 = entry('1.0.28'), e26 = entry('1.0.26');
+    const pins = {
+      setArgumentReadme: announceHeader.includes('A Set Argument inside Ticker Announce itself runs on every run of it, so its text would replace every trigger\'s, the control page\'s and the milestones\'.')
+        && readme.includes('"Gifter gifted a sub to Recipient!"). To give one trigger its own text, give it an action of its own that sets `text` (and `kind`, or the kind stays `custom`) with Set Argument and then runs `Ticker Announce`. A Set Argument inside `Ticker Announce` itself runs on every run of it, so its text would replace every trigger\'s, the control page\'s and the milestones\' (the header of `actions/ticker-announce.cs` has the steps).')
+        && !readme.includes('or pass an explicit `text` argument to customize'),
+      setArgumentProtocol: protocol.includes('To give one trigger its own text, give it an action of its own that sets `text` (and `kind`, or the kind stays `custom`) with Set Argument and then runs `Ticker Announce`; not a Set Argument inside `Ticker Announce` itself, which runs on every run of it and would replace every trigger\'s text, the control page\'s and the milestones\'. The action\'s header has the steps.')
+        && !protocol.includes('Pass explicit `text` (Set Argument) to customize.'),
+      batRem: whole(batNode) && sbDefault === 8080 && whole(retryMs / 1000)
+        && bat[2] === `rem Requires Node >= ${batNode} and Streamer.bot's WebSocket Server on :${sbDefault} (authentication off); the sidecar starts without it and retries every ${retryMs / 1000} s.`,
+      // finding 22, and Sprint 11's items 25 and 26
+      chat1032: !/sidecar refused/i.test(e32) && e32.includes('`rawInput`')
+        && e32.includes('The control page, and a Stream Deck that sets the `command` argument (and `value`, if the command takes one), are not limited. A setup that sets only `rawInput`, with no `command` argument, used to relay any command; it is now held to the five, as chat is, and the log says to set `command` and `value` instead.')
+        && e32.includes('Before, chat could send every command: the sidecar turns down only names it does not know, and still does. Now the action refuses everything from chat but the five. The sidecar cannot tell where a command came from, so a `Ticker Command` pasted before this release keeps relaying them until it is re-pasted.'),
+      // Sprint 11's item 27
+      push1032: e32.includes('**`Ticker Push` refuses a `tickerPayload` that does not start with `{` and end with `}`** (after trimming white space) with the code `bad-payload`, and stores nothing. It does not parse the JSON: `{not json}` is stored and broadcast.')
+        && !e32.includes('refuses a payload that is not a JSON object'),
+      // Sprint 11's item 28
+      log1032: e32.includes('Before, an open control page wrote two lines every 10 seconds, every poll one more (its status), and every command one more. Now a status is logged only when it is typed in chat. Every other command is still logged, from any surface, and so is `Ticker Push`\'s line for each push.')
+        && !e32.includes('and every poll two more'),
+      // Sprint 11's item 29
+      mock1032: e32.includes('The mock refuses what the C# refuses; `refusedCount` counts the commands `Ticker Command` refused from chat or from a bare `rawInput` (a `bad-payload` refusal is not counted);')
+        && !e32.includes('refuses what the C# refuses and counts it'),
+      // Sprint 11's item 30
+      upgrade1032: e32.includes('and only after `Ticker Announce` compiles, with the three bus actions in the blocking queue of setup step 1, add its **Gift Subscription** and **Gift Bomb** triggers.'),
+      // Sprint 11's item 31
+      limit1030: e30.includes('**A poll stopped by the 500-set limit says so.** When a poll reads all 500 and more remain (with **Top N** on, or when those 500 hold fewer finished sets than **Max ticker items**), the control page\'s status line carries a notice, and the strip shows the newest. A poll that stops early because it has enough says nothing.')
+        && !e30.includes('An event with more than 500 sets says so.'),
+      // Sprint 11's item 32
+      logo1028: e28.includes('A logo that fails to load hides the left cap; an update that comes a minute or more after the failure tries it again.')
+        && !e28.includes('it is tried again after a minute'),
+      // finding 24 (its doc part only)
+      sbport1026: e26.includes('the overlay stays dimmed on its "waiting for results…" line, as a newly loaded overlay does while Streamer.bot is offline.')
+        && !e26.includes('the overlay stays blank'),
+    };
+    check('docs (Sprint 12): the README and PROTOCOL say a trigger\'s own announcement text is set in an action of its own that runs Ticker Announce, not inside it; start-zipper.bat\'s note gives Node, the port, authentication off and the retry as the bat and the sidecar have them; and the CHANGELOG entries 1.0.32, 1.0.30, 1.0.28 and 1.0.26 say what the code does (chat, a bare rawInput, Ticker Push\'s check, the log, the mock\'s count, the gift triggers\' queue, the 500-set notice, the logo\'s retry, the overlay with a refused ?sbport)',
+      Object.values(pins).every(Boolean), JSON.stringify(pins));
+  }
+
+  // Round 2 of the Sprint 12 fix round (findings 3, 6, 11, 33 and 36, the owner's rulings of
+  // 2026-11-28): each new doc fact against the constant or the code that holds it.
+  {
+    const gf = read(join('platforms', 'guarded-fetch.js'));
+    const idx = read(join('platforms', 'index.js'));
+    const hostOf = (re, src) => { try { return new URL(first(re, src) || '').hostname; } catch { return ''; } };
+    const maxRedirects = num(/\nexport const MAX_REDIRECTS = (\d+);/, gf);
+    const domains = [...(first(/\nexport const PLATFORM_DOMAINS = \[([^\]]*)\];/, gf) || '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const inDomain = (h) => !!h && domains.some((d) => h === d || h.endsWith(`.${d}`));
+    // Every host Zipper asks: each adapter's fixed address, and StreamElements'.
+    const asked = [
+      hostOf(/const API_BASE = '([^']+)';/, read(join('platforms', 'challonge.js'))),
+      hostOf(/const API_ENDPOINT = '([^']+)';/, read(join('platforms', 'startgg.js'))),
+      hostOf(/const PUBLIC_ENDPOINT = '([^']+)';/, read(join('platforms', 'startgg.js'))),
+      hostOf(/const API_BASE = '([^']+)';/, read(join('platforms', 'matcherino.js'))),
+      hostOf(/\|\| '(https:\/\/[^']+)';/, between(sidecar, 'const SE_BASE = ', '\n')),
+    ];
+    const urlMax = num(/\nconst URL_MAX = (\d+);/, sidecar);
+    const logKeepMb = (() => {
+      const k = /\nconst LOG_KEEP_BYTES = LOG_MAX_BYTES \/ (\d+);/.exec(sidecar), m = /\nconst LOG_MAX_BYTES = (\d+) \* (\d+);/.exec(sidecar);
+      return k && m ? (Number(m[1]) * Number(m[2])) / Number(k[1]) / 1048576 : NaN;
+    })();
+    let cfgInt = null;
+    try { cfgInt = new Function(`${fnOf(sidecar, 'clampInt')}\n${fnOf(sidecar, 'configInt')}\nreturn configInt;`)(); } catch { cfgInt = null; }
+    let step = null;
+    try { step = new Function(`${sidecarBlock(sidecar, 'milestone rule')}\nreturn milestoneStep;`)(); } catch { step = null; }
+    const rule = (a) => { try { return step ? step(a) : null; } catch { return null; } };
+    const rows = between(protocolRaw, '## ticker:command', '\n## ticker:announce').split('\n').filter((l) => l.startsWith('| `'));
+    const setUrlRow = flat(rows.find((l) => l.startsWith('| `setUrl`')) || '');
+    const lastErrorBullet = between(protocol, '- `lastError` —', '- `nextPollAt` —');
+    const pollSe = between(sidecar, 'async function pollSe(channel) {', '\n}\n');
+    const trim = between(sidecar, 'function trimLog() {', '\n}\n') + between(sidecar, 'function moveLog() {', '\n}\n') + between(sidecar, 'function keepNewestLog() {', '\n}\n');
+    const r2 = {
+      // Finding 11: the redirect rule, its limit and its domains, in the wrapper, PROTOCOL and the README.
+      redirects: maxRedirects === 5 && same(domains, ['challonge.com', 'start.gg', 'matcherino.com', 'streamelements.com']) && asked.length === 5 && asked.every(inDomain)
+        && gf.includes("redirect: 'manual'") && gf.includes('sent the request on to ${') && gf.includes('; Zipper follows a redirect only for a GET, only to https on the same site, and at most ${MAX_REDIRECTS} times')
+        && lastErrorBullet.includes(`A site that answers with a redirect is followed only for a \`GET\`, only to an \`https:\` address on the same site (the host first asked, or another host in its platform's own domain: ${domains.slice(0, -1).map((d) => '`' + d + '`').join(', ')} or \`${domains[domains.length - 1]}\`), and at most ${maxRedirects} times; any other redirect fails the request with \`<host> sent the request on to <host>; Zipper follows a redirect only for a GET, only to https on the same site, and at most ${maxRedirects} times\`, which names the two hosts, never the address.`)
+        && readme.includes(`Zipper follows a site's redirect only on that site: only for a plain read (not start.gg's queries), only to an \`https://\` address on the same host or another host of the same platform (such as \`www.challonge.com\` from \`challonge.com\`), and at most ${maxRedirects} times.`),
+      // Finding 33: URL_MAX, the refusal and the drop at load, in the sidecar, PROTOCOL, the README and index.js.
+      urlMax: urlMax === 2048
+        && sidecar.includes('const URL_TOO_LONG_MESSAGE = `Tournament URL not changed: it is longer than ${URL_MAX} characters`;')
+        && sidecar.includes('const URL_DROPPED_MESSAGE = `config.json: the saved tournament URL was dropped (it is longer than ${URL_MAX} characters)`;')
+        && caseBody('setUrl').includes('if (url && url.length > URL_MAX) { refuse(URL_TOO_LONG_MESSAGE); return; }')
+        && adoptBody.includes("warnConfig('url', URL_DROPPED_MESSAGE);")
+        && setUrlRow.includes(`A value longer than ${urlMax} characters (once trimmed and given \`https://\`) is refused the same way: \`commandNotice\` says \`Tournament URL not changed: it is longer than ${urlMax} characters\`, never quoting it. A saved \`tournamentUrl\` that long is dropped when \`config.json\` loads, and \`configWarning\` says so`)
+        && protocol.includes(`- \`config.json: the saved tournament URL was dropped (it is longer than ${urlMax} characters)\`, for a saved \`tournamentUrl\` longer than \`setUrl\` takes.`)
+        && readme.includes(`A \`tournamentUrl\` longer than ${urlMax} characters is dropped the same way.`)
+        && readme.includes(`An address longer than ${urlMax} characters is refused: the status line says so, and the URL set stays.`)
+        && !idx.includes('has no length cap') && idx.includes('URL_MAX'),
+      // Finding 36: the fallback and the half kept, in the sidecar and the README.
+      logStuck: logKeepMb === 0.5 && trim.includes('if (moveLog()) {') && trim.includes('unlinkSync(LOG_OLD_PATH)') && trim.includes('buf.length - LOG_KEEP_BYTES') && sidecar.includes('let logStuck = false;')
+        && readme.includes(`If \`config.old.log\` cannot be replaced (a program that has it open, a log viewer say, may not allow that), \`config.log\` keeps only its newest ${logKeepMb} MB instead, and the log says once that \`config.old.log\` could not be replaced.`),
+      // Finding 3: null and blank numbers in config.json, through the sidecar's own configInt;
+      // every number adoptConfig reads goes through it, and a command's value does not.
+      nullDefault: !!cfgInt && cfgInt(null, 1, 100, 20) === 20 && cfgInt('', 1, 100, 20) === 20 && cfgInt(' \t', 1, 100, 20) === 20 && cfgInt(undefined, 1, 100, 20) === 20
+        && cfgInt(false, 1, 100, 20) === 1 && cfgInt('7', 1, 100, 20) === 7 && cfgInt('abc', 1, 100, 20) === 20 && cfgInt(150, 1, 100, 20) === 100
+        && (adoptBody.match(/: configInt\(parsed\./g) || []).length === 8 && !adoptBody.includes('clampInt(parsed.')
+        && caseBody('setOptions').includes('clampInt(o.maxItems, 1, 100, config.maxItems)')
+        && readme.includes('A missing number takes the default, and so does one set to null or to a string that is empty or only spaces, such as `""`.'),
+      // Finding 6: the saved step, through the sidecar's own milestone rule, in pollSe, PROTOCOL and the README.
+      steps: same(rule({ saved: 300, savedKey: 'k', savedStep: 100, value: 345, key: 'k', step: 10 }), { record: 340 })
+        && same(rule({ saved: 300, savedKey: 'k', value: 345, key: 'k', step: 10 }), { announce: 340 })
+        && same(rule({ saved: 300, savedKey: 'k', savedStep: 100, value: 812, key: 'k', step: 100 }), { announce: 800 })
+        && configInit.includes('\n  milestoneSteps: {},') && adoptBody.includes('parsed.milestoneSteps')
+        && pollSe.includes('savedStep: config.milestoneSteps[metric]') && pollSe.includes('if (config.milestoneSteps[metric] !== step) { config.milestoneSteps[metric] = step; stateChanged = true; }')
+        && protocol.includes('- **A changed step** starts again with a silent record: the step each threshold was reached under is saved beside it (`milestoneSteps`), and the first reading after a restart with another step is recorded silently, as a first sighting, so a lowered step never announces a milestone that counts only because of the change. A metric switched off (`0`) keeps its saved threshold and step, so one switched back on with the same step catches up: its first reading announces the highest step reached meanwhile, as after any time the sidecar was not running. A `config.json` saved before the steps were kept has none: its first reading is taken as before, and saves them.')
+        && readme.includes('The step is kept beside each metric\'s count, and the first check after you change a step only records again, so a lowered step does not announce a milestone that counts only because of the change. A metric switched off (0) and back on with the same step catches up instead: its first check announces the highest step it reached meanwhile, as after any time the sidecar was not running. A `config.json` from an older version has no steps kept; its first check behaves as before and keeps them.'),
+    };
+    check('docs (Sprint 12, round 2): the README and PROTOCOL give the redirect rule (5 hops, GET only, https only, the platforms\' own domains, which hold every host Zipper asks), the 2048-character URL limit (refused, and dropped at load), the log kept to its newest 0.5 MB when config.old.log cannot be replaced, null and blank numbers in config.json taking the default (through the sidecar\'s own configInt), and the milestone step kept beside its threshold (through the sidecar\'s own rule), each as the code has it',
+      Object.values(r2).every(Boolean), JSON.stringify({ ...r2, maxRedirects, domains, asked, urlMax, logKeepMb }));
+  }
+  // Sprint 12 review, findings 13 and 14 (the owner's rulings): what ends the control page's
+  // ticker:error line, in PROTOCOL; and in the README, the "(as of connect)" the Default-queue
+  // note gives Ticker Push, in the page's own words (control.html's AS_OF_CONNECT), and the
+  // Ticker Push banner line a ticker update ends.
+  {
+    const asOf = first(/const AS_OF_CONNECT = ' \(([^)']+)\)';/, controlHtml);
+    const f1314 = {
+      lifetime: protocol.includes('The line stays until the echo of a command the page sent itself (a click, or the `status` it sends on its own), the next `ticker:announce` broadcast, or a reconnect. A status does not end it: the sidecar sends one straight after most pushes of its own, which would take a failed push\'s line away at once. Nor does a command another sender ran through `Ticker Command`, unless the page sent the same command and value and has not had its echo yet: it tells an echo by those two alone.')
+        && controlHtml.includes("const hit = echoOf((x) => x.action === 'Ticker Command' && x.command === d.command && x.value === d.value);")
+        && !protocol.includes('broadcast, a status, or a reconnect'),
+      asOfConnect: asOf === 'as of connect' && controlHtml.includes("inDefault.map((a) => (a === 'Ticker Push' ? a + AS_OF_CONNECT : a))")
+        && readme.includes(`for Ticker Push it adds "(${asOf})": the page hears which queue Ticker Push is in only when it connects`),
+      pushLine: readme.includes('An "Action missing" or "Streamer.bot refused" line about Ticker Push goes once a ticker update comes (the sidecar\'s next push, say): the page itself runs Ticker Push only when it connects.'),
+    };
+    check('docs (Sprint 12 review, findings 13 and 14): PROTOCOL says what ends the control page\'s ticker:error line (the page\'s own echo, an announcement or a reconnect; not a status, nor another sender\'s command); the README gives the "(as of connect)" the Default-queue note adds for Ticker Push, in the page\'s own words, and says a ticker update ends an "Action missing" or "refused" line about Ticker Push',
+      Object.values(f1314).every(Boolean), JSON.stringify({ ...f1314, asOf }));
+  }
+  // Round 2 of the Sprint 12 fix round, the C# and the docs (findings 17, 19, 24, 32 and 40,
+  // the owner's rulings of 2026-11-28, and the doc lines round 1's first gate asked for): each
+  // new doc fact against the code or the constant that holds it. A pinned phrase (32) is
+  // held beside the code facts it rests on.
+  {
+    const changelog = read('CHANGELOG.md');
+    const entry = (v) => flat(between(changelog, `## [${v}]`, '\n## ['));
+    const commandCode = csCode('ticker-command.cs');
+    const launcherCode = csCode('ticker-sidecar-start.cs');
+    const render = read('verify-render.mjs');
+    const startggSrc = read(join('platforms', 'startgg.js'));
+    const setupText = between(readme, '## Setup', '### 1. Streamer.bot actions');
+    const rows = between(protocolRaw, '## ticker:command', '\n## ticker:announce').split('\n').filter((l) => l.startsWith('| `'));
+    const stopRow = flat(rows.find((l) => l.startsWith('| `stop`')) || '');
+    const lastErrorBullet = between(protocol, '- `lastError` —', '- `nextPollAt` —');
+    // The sidecar's own readers, taken from its text, run on a value that cannot be read as
+    // text ({"toString":1}: String() and Number() throw on it).
+    let readers = null;
+    try {
+      readers = new Function(`const LOGO_MAX = 500; const OVERLAY_BASE = 'http://127.0.0.1:7474/zipper-overlay/';\n${['textOf', 'strOrNull', 'clampInt', 'configInt', 'checkLogo'].map((n) => fnOf(sidecar, n)).join('\n')}\nreturn { textOf, strOrNull, configInt, checkLogo };`)();
+    } catch { readers = null; }
+    const crafted = { toString: 1 };
+    // What each reader gives for it, or 'threw' (a reader that lets the throw out).
+    const readOf = (name, ...rest) => { try { return readers ? readers[name](crafted, ...rest) : 'no readers'; } catch { return 'threw'; } };
+    const logBreaks = (() => { try { return new RegExp(first(/\nconst LOG_BREAKS = \/(.+)\/gu;\n/, sidecar), 'gu'); } catch { return null; } })();
+    const retryS = num(/sbReconnectTimer = setTimeout\(\(\) => \{ sbReconnectTimer = null; connectSb\(\); \}, (\d+)\);/, sidecar) / 1000;
+    const b3 = {
+      // Finding 17: Ticker Command's value is read as an object and turned into text (the C#
+      // and the mock's copy of it); PROTOCOL says so, and that Ticker Announce trims what it
+      // reads while Ticker Command does not (round 3), and its note no longer says no suite can
+      // tell the reads apart (verify:cs's strict rows do).
+      value17: commandCode.includes('if (CPH.TryGetArg("value", out vo) && vo != null) value = Convert.ToString(vo, CultureInfo.InvariantCulture);')
+        && csCode('ticker-announce.cs').includes('return CPH.TryGetArg(key, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture).Trim() : "";')
+        && mockSrc.includes("const v = tryGetArgText(args, 'value');") && mockSrc.includes("if (typeof v === 'boolean') return v ? 'True' : 'False';")
+        && protocol.includes('`Ticker Command` reads `value` as an object and turns it into text itself, with the invariant culture, as `Ticker Announce` reads its arguments, but without the trim `Ticker Announce` applies to them: a Boolean is relayed as `True` or `False` and an Int32 as its digits, whatever Streamer.bot\'s `TryGetArg` gives when asked for a string.')
+        && !protocol.includes('without trimming it, as `Ticker Announce` reads its arguments')
+        && protocol.includes('The action reads each of its arguments, and `Ticker Command` its `value`, as an object and turns it into text itself so as not to depend on that. verify:cs runs every row of its table that passes a Boolean or an Int32 twice:')
+        && read(join('tools', 'cs', 'CphStub.cs')).includes('if (StrictStringReads && typeof(T) == typeof(string) && !(o is string))')
+        && !protocol.includes('but no suite can show the difference'),
+      // Finding 40: Ticker Command's info line is the JSON it broadcasts, value whole; the README
+      // and PROTOCOL say Streamer.bot's log keeps it, and 1.0.24's "the log" is config.log.
+      sbLog40: commandCode.includes('if (chat || !IsStatus(command)) CPH.LogInfo("[Ticker Command] " + json);')
+        && commandCode.includes('+ ",\\"value\\":" + JsonStr(value) + "}";')
+        && readme.includes('Streamer.bot\'s own log keeps more: `Ticker Command` writes there each command it relays (all but a `status` that does not come from chat) with its value as it was sent, so a key typed into the URL, the end caps or the message, on the control page or a Stream Deck, is in it whole.')
+        && protocol.includes('Streamer.bot\'s own log keeps it too: `Ticker Command` logs each command it relays, except a `status` or `__status` that does not come from chat, with its value as it was sent.')
+        && entry('1.0.24').includes('**API keys no longer appear in errors, the status or the sidecar\'s log (`config.log`).**')
+        && !entry('1.0.24').includes('the status or the log.**'),
+      // Finding 19: the README names the sidecar's "guard port error" line and the fix, as the
+      // launcher's warning does, and "starts nothing" holds only with the guard port.
+      guard19: sidecar.includes('log(`guard port error: ${err.message} — continuing without the single-instance guard`);')
+        && launcherCode.includes('A line with \\"guard port error\\" in it means a sidecar is running without its guard port, which this action cannot see, so each run starts one more: end that node.exe in Task Manager, start the sidecar with ZIPPER_GUARD_PORT set to a free port, and set GUARD_PORT at the top of this action to the same port.')
+        && readme.includes('a line with "guard port error" in it means a sidecar is running without its guard port, which the action cannot see, so each run of it starts one more. End that `node.exe` (see step 4), start the sidecar with `ZIPPER_GUARD_PORT` set to a free port, and set `GUARD_PORT` at the top of the action to the same port.')
+        && readme.includes('Running the action while a sidecar is up starts nothing, as long as that sidecar holds its guard port:')
+        && !readme.includes('Running the action while a sidecar is up starts nothing.'),
+      // Finding 32 (pinned phrase): what authentication off exposes, beside the code facts it
+      // rests on: no Authenticate in the sidecar or panel-core, both on 127.0.0.1:8080 by
+      // default, an explicit command relayed whatever it is (only chat and a bare rawInput are
+      // held to the list), and every ticker:command dispatched whoever sent it. Round 3 (the
+      // model, Greenroom's "Security posture"): the DoAction request both send names the action
+      // (so it runs any action, not only Zipper's), a page can do what a program can (Zipper's
+      // own pages do it from OBS; whether Streamer.bot turns away a page from another site is
+      // left as not checked), and both of Streamer.bot's servers stay on 127.0.0.1.
+      security32: !/Authenticate/.test(sidecar) && !/Authenticate/.test(panelCore)
+        && sidecar.includes('const SB_WS_URL = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;')
+        && panelCore.includes("const DEFAULT_WS_URL = 'ws://127.0.0.1:8080/';")
+        && handlerDispatches && commandCode.includes('if (chat || bareInput)\n')
+        && panelCore.includes("ws.send(JSON.stringify({ request: 'DoAction', id: job.id, action: { name: job.name }, args: job.args }));")
+        && sidecar.includes("if (!send({ request: 'DoAction', id: job.id, action: { name: job.name }, args })) { settle(job, 'dropped'); continue; }")
+        && setupText.includes('on `127.0.0.1:8080` (authentication OFF)')
+        && setupText.includes('**Security posture.** Zipper does not use Streamer.bot\'s WebSocket authentication: the sidecar and the pages connect without it, which is why it must be off. Any program on this PC can then connect to that server and run Zipper\'s actions as the control page and the sidecar do:')
+        && setupText.includes('`Ticker Announce` with any text. The `DoAction` request the pages and the sidecar send names the action to run, so such a program can run every other Streamer.bot action too, not only Zipper\'s.')
+        && setupText.includes('A page can do the same: Zipper\'s own overlay and control page do it from OBS (a browser source and a dock), and nothing in Zipper stops any other page running in OBS, or in a browser on this PC, from doing it too; whether Streamer.bot turns away a page from another site was not checked.')
+        && setupText.includes('The sidecar acts on every `ticker:command` broadcast, whoever sent it. Do not expose Streamer.bot\'s servers, the WebSocket Server and the HTTP Server, beyond `127.0.0.1` (an address on your network opens them to every machine there), and only add browser sources and docks you trust.')
+        && !setupText.includes('can reach the server was not checked'),
+      // Round 1's doc lines. The stop row: a poll under way that comes back completed is not an
+      // auto-stop (afterPoll returns before it once polling is off, and stop clears it).
+      stop: sidecar.includes('function afterPoll() {\n  waitingUntil = null;\n  if (!polling) return;\n  if (config.autoSchedule && !consecutiveErrors && eventState === \'completed\') {')
+        && between(sidecar, 'function stopPolling() {', '\n}\n').includes('autoStopped = null;')
+        && stopRow.includes('its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`).'),
+      // A ticker:command whose command or value cannot be read as text: ignored, logged, no status.
+      ignored: sidecar.includes("catch { log('a ticker:command was ignored: its command or value cannot be read as text'); return; }\n      dispatch(command, value);")
+        && protocol.includes('A `ticker:command` whose `command` or `value` cannot be read as text (an object whose own `toString` is not a function, such as `{"toString":1}`, which only a crafted broadcast carries) is ignored, with no status, and the sidecar logs `a ticker:command was ignored: its command or value cannot be read as text`.'),
+      // A config.json value that cannot be read at all, through the sidecar's own readers.
+      crafted: !!readers && readOf('configInt', 1, 100, 20) === 20 && readOf('textOf') === '' && readOf('strOrNull') === null && readOf('checkLogo') === null
+        && adoptBody.includes('let logo = checkLogo(parsed.caps?.logo);\n  if (logo === null) {') && adoptBody.includes('let tournamentUrl = strOrNull(parsed.tournamentUrl);')
+        && readme.includes('A value that cannot be read as text or a number at all, such as `{"toString":1}`, counts as missing: a number takes its default, `caps.text` and `message.text` are empty, `tournamentUrl` is not set, and such a `caps.logo` is dropped with that warning.'),
+      // start.gg's words for a good answer that is not JSON or not the shape, on both paths.
+      startgg: startggSrc.includes('try { body = res.json(); } catch { throw new Error(`${who}: the answer was not JSON`); }')
+        && startggSrc.includes("if (body === null || typeof body !== 'object') throw new Error(`${who}: the answer was not the expected shape`);")
+        && startggSrc.includes("const obj = answerOf(res, 'start.gg API');") && startggSrc.includes("const arr = answerOf(res, 'start.gg');")
+        && lastErrorBullet.includes('An answer start.gg gives with a success status that is not JSON (a page served in its place, an empty body) reads `start.gg: the answer was not JSON` (`start.gg API: …` with a key), and JSON that is not an object or an array (such as `null`) reads `…: the answer was not the expected shape`.'),
+      // An address ws cannot use: logged once (the reason kept), retried every 3 s.
+      address: sidecar.includes("log(`Streamer.bot's address ${SB_WS_URL} cannot be used (${why}): check SB_WS_URL and SB_WS_PORT`);")
+        && sidecar.includes('if (why !== sbAddressError) {\n      sbAddressError = why;') && retryS === 3
+        && readme.includes(`A sidecar given an address it cannot use (an \`SB_WS_PORT\` out of range, say, or an \`SB_WS_URL\` with a \`#\` part) says so once in \`config.log\` ("Streamer.bot's address … cannot be used (…): check SB_WS_URL and SB_WS_PORT") and tries again every ${retryS} seconds.`),
+      // Log lines: control characters and line separators as spaces (LOG_BREAKS, run here).
+      logLines: !!logBreaks && 'a\tb\nc\rd\u2028e\u2029f\u0085g\u007fh'.replace(logBreaks, ' ') === 'a b c d e f g h' && 'é ü —'.replace(logBreaks, ' ') === 'é ü —'
+        && sidecar.includes(".replace(LOG_BREAKS, ' ')}`;")
+        && readme.includes('Each entry is one line: a line break, a tab or another control character in it (a line separator too) is written as a space.'),
+      // Finding 24's other line: 1.0.28's "Not checked" said the overlay with a refused ?sbport
+      // had no check, while that release's verify-render had one (it is still there).
+      sbport1028: render.includes("openPage('refused-port overlay page'")
+        && entry('1.0.28').includes('The overlay with a refused `?sbport=` was checked only in the headless browser (verify:render: it dials nothing, is marked offline and keeps its "waiting for results…" line), not in OBS.')
+        && !entry('1.0.28').includes('still has no check of its own'),
+    };
+    check('docs (Sprint 12, round 2, the C# and the docs): Ticker Command\'s value read as an object (finding 17), Streamer.bot\'s log keeping each relayed value and 1.0.24\'s "log" as config.log (40), the "guard port error" line and its fix (19), what authentication off exposes (32, a pinned phrase), and round 1\'s doc lines (the stop row, an unreadable ticker:command, an unreadable config.json value, start.gg\'s words, an unusable address, one line per log entry) and 1.0.28\'s refused-?sbport line (24), each as the code has it',
+      Object.values(b3).every(Boolean), JSON.stringify(b3));
+  }
 }
 
 // ── Run ───────────────────────────────────────────────────────────────────────
@@ -8371,6 +9965,8 @@ try {
   await testSidecarBlocks();
   testPanelCoreVm();
   testDocsSweep();
+  await testFence();
+  testRenderFixture();
   await startMock();
   await testPanelCore();
   await testMock();
@@ -8384,9 +9980,14 @@ try {
 } finally {
   for (const sc of sidecars) await sc.stop();
   try { seServer?.close(); } catch {}
+  mockStopping = true;
   try { mockProc?.kill(); } catch {}
   await rm(TMP_DIR, { recursive: true, force: true }).catch(() => {});
   await rm(TYPES_DIR, { recursive: true, force: true }).catch(() => {});
+  // The repo's own config.json and its logs, as the run found them (finding 26).
+  const repoConfigAtEnd = JSON.stringify(repoConfigStamp());
+  check('finding 26 (Sprint 12 review): the repo\'s own config.json, config.json.tmp, config.log and config.old.log are as the run found them (size and modified time, or missing)',
+    repoConfigAtEnd === repoConfigAtStart, JSON.stringify({ atStart: JSON.parse(repoConfigAtStart), atEnd: JSON.parse(repoConfigAtEnd) }));
 }
 
 console.log(`\n${fail === 0 ? 'ALL GREEN' : 'FAILURES'} — ${pass} passed, ${fail} failed`);

@@ -10,6 +10,104 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.36] — 2026-11-28
+
+The pre-merge review of the whole stack, and its fixes.
+
+**To get it:** restart the sidecar and reload the control dock and the overlay
+source. **Re-paste `Ticker Command`** (its code changed). Re-pasting
+`Ticker Sidecar Start` is optional: only the words of one warning changed, and
+a re-paste means entering `BUNDLE` again. `Ticker Announce` and `Ticker Push`
+changed in comments only. If the actions from 1.0.32 have not been pasted yet,
+paste from this version instead: one paste covers both.
+
+### Fixed
+
+- **Sidecar.** A result that cannot be built now counts as a failed poll in the
+  retry wait. Pressing Stop while a poll runs is no longer shown as
+  "event complete". A crafted value (one whose `toString` is not a function) in
+  a command, a broadcast or `config.json` can no longer crash it. A Streamer.bot
+  address that cannot be used (`SB_WS_URL`, `SB_WS_PORT`) is named in the log
+  once. A push that is owed is paid once, not twice. A start.gg answer that is
+  not JSON gives "the answer was not JSON" instead of a parser's words. A line
+  break inside a name or a value can no longer start a forged line in
+  `config.log`.
+- **Control page.** An Auto start/stop or "Show this instead of results" click
+  that was not sent, was dropped at a disconnect or was refused puts the box
+  back. The preview skips the entries the overlay skips instead of stopping.
+- **Overlay.** When new results come in under the fade, the swap waits until
+  the fade-out has finished (up to 5 s) instead of running on a timer alone.
+- **`Ticker Command`.** A chat command is split at the first white space of any
+  kind, so `!ticker settopn 4` typed with a no-break or a full-width space
+  works. `value` is read as an object and turned into text with the invariant
+  culture, not trimmed.
+
+### Changed
+
+- **Redirects.** A site's redirect is followed only for a GET, only to https,
+  only to the same host or another host of the same platform (the bare domain
+  counts), and at most 5 times. Anything else fails the poll with a message
+  that names the two hosts and nothing else.
+- **A tournament URL longer than 2048 characters is refused**; the URL in use
+  stays. One already in `config.json` is dropped at load with a config warning.
+- **Log rotation.** When `config.old.log` cannot be replaced, the sidecar
+  removes it and tries again; if that fails too, `config.log` keeps its newest
+  0.5 MB and one line says so.
+- **A number set to `null` or left blank in `config.json` takes its default**
+  instead of the lowest value. Commands are unchanged.
+- **Milestones.** The step is saved beside each threshold. After the step is
+  changed, the first check records silently instead of announcing a stale
+  milestone.
+- **Control page banners.** An "action failed in Streamer.bot" line is no
+  longer cleared by the sidecar's own status: it stays until the page's own
+  next command comes back, an announcement or a reconnect. A "Ticker Push
+  missing" or "refused" line goes on the next ticker update. The Default-queue
+  note marks Ticker Push "(as of connect)".
+- **`Ticker Sidecar Start`.** The warning when nothing answers on the guard
+  port names the "guard port error" line in `config.log` and the
+  `ZIPPER_GUARD_PORT` / `GUARD_PORT` fix.
+
+### Docs
+
+- **README: a security note** on what leaving Streamer.bot's WebSocket
+  authentication off exposes, and that Streamer.bot's log keeps each relayed
+  command's value as sent.
+- `docs/PROTOCOL.md` follows every change above.
+- Comments in the sidecar, the shared unit, the overlay, `start-zipper.bat`
+  and the action headers, and some sentences in older entries of this file,
+  that the 1.0.34 sweep found but could not touch, are corrected.
+
+### Development
+
+- Every test sidecar, mock and test page runs behind a fence that refuses
+  ports 8080, 7474 and 7496, any host that is not loopback, and the repo's own
+  `config.json` and logs.
+- `npm run verify:render` no longer needs git history.
+- 34 more doc facts are read from the code and compared with their sentence.
+- `npm run verify` 636 checks (was 586), `npm run verify:render` 196 (was 181),
+  `npm run verify:cs` 56 (was 45).
+
+### Not in this release
+
+- Five review findings that touch only Challonge (labels of group-stage and
+  round-robin matches, the order of late results, an `http://` address, a slow
+  scan of a hostile answer). `platforms/challonge.js` is unchanged; they are
+  listed on the Challonge pull request.
+
+### Not checked
+
+- Nothing was looked at in OBS or Streamer.bot. The C# was compiled with the
+  .NET Framework compiler and with Roslyn at C# 7.3, not by Streamer.bot.
+- No real site was contacted, so which redirects Challonge, start.gg,
+  Matcherino and StreamElements really send was not measured. A redirect to a
+  host outside the platform's own domain now fails the poll.
+- What Streamer.bot hands `Ticker Command` for a number or a true/false
+  `value`, and whether Twitch passes a no-break space through unchanged.
+- Whether Streamer.bot turns away a page from another site.
+- Log rotation on a system other than Windows.
+- One older overlay timing check in `verify:render` failed once in each of two
+  earlier runs of this round and passed on its rerun; it was not changed.
+
 ## [1.0.34] — 2026-11-28
 
 Documentation only. Nothing to copy, re-paste, restart or reload: the three
@@ -51,7 +149,8 @@ action files changed in their comments only, and their code is the same as in
 
 Copy the folder and refresh the OBS overlay source. Then, in Streamer.bot,
 re-paste **Ticker Command**, **Ticker Announce** and **Ticker Push**, and only
-after `Ticker Announce` compiles add its **Gift Subscription** and **Gift Bomb**
+after `Ticker Announce` compiles, with the three bus actions in the blocking
+queue of setup step 1, add its **Gift Subscription** and **Gift Bomb**
 triggers. The sidecar needs no restart and the control dock no reload. Re-pasting
 **Ticker Sidecar Start** is optional; if you do, set `BUNDLE` to your Zipper
 folder again and keep the `System.dll` reference.
@@ -61,8 +160,15 @@ folder again and keep the `System.dll` reference.
 - **Chat can send five commands only:** `start`, `stop`, `pollNow`, `status` and
   `setTopN`, in any letter case. Every other command, `setUrl` and the message
   commands included, is refused with one warning in Streamer.bot's log and
-  never reaches the sidecar. The control page and a Stream Deck are not
-  limited. Before, the sidecar refused them; now the action does, too.
+  never reaches the sidecar. The control page, and a Stream Deck that sets the
+  `command` argument (and `value`, if the command takes one), are not limited.
+  A setup that sets only `rawInput`, with no `command` argument, used to relay
+  any command; it is now held to the five, as chat is, and the log says to set
+  `command` and `value` instead. Before, chat could send every command: the
+  sidecar turns down only names it does not know, and still does. Now the
+  action refuses everything from chat but the five. The sidecar cannot tell
+  where a command came from, so a `Ticker Command` pasted before this release
+  keeps relaying them until it is re-pasted.
 - **A gift sub reads "Gifter gifted a sub to Recipient!"**, and a gift bomb is
   announced once ("Gifter gifted 5 subs!"). The gift subs that belong to a bomb
   announce nothing. An anonymous gift reads "Someone".
@@ -71,14 +177,18 @@ folder again and keep the `System.dll` reference.
 - **An action's error names the action and no longer carries the exception's
   text.** `ticker:error` is `{ type, code, message, action }`; the full error is
   in Streamer.bot's log. See `docs/PROTOCOL.md`.
-- **`Ticker Push` refuses a payload that is not a JSON object** with the code
-  `bad-payload`.
+- **`Ticker Push` refuses a `tickerPayload` that does not start with `{` and end
+  with `}`** (after trimming white space) with the code `bad-payload`, and
+  stores nothing. It does not parse the JSON: `{not json}` is stored and
+  broadcast.
 
 ### Fixed
 
-- **Streamer.bot's log no longer fills with status lines.** An open control page
-  wrote two lines every 10 seconds, and every poll two more. A command typed in
-  chat is still logged.
+- **Streamer.bot's log no longer fills with status lines.** Before, an open
+  control page wrote two lines every 10 seconds, every poll one more (its
+  status), and every command one more. Now a status is logged only when it is
+  typed in chat. Every other command is still logged, from any surface, and so
+  is `Ticker Push`'s line for each push.
 - **`Ticker Sidecar Start` no longer carries the author's own folder.** It has a
   placeholder `BUNDLE`, says so when the folder is wrong, does not start a
   second sidecar when one already holds port 7496, and says whether the new one
@@ -86,8 +196,10 @@ folder again and keep the `System.dll` reference.
 
 ### Development
 
-- The mock refuses what the C# refuses and counts it (`refusedCount`);
-  `/mock/oldcs?on=1` stands in for an action pasted before this release.
+- The mock refuses what the C# refuses; `refusedCount` counts the commands
+  `Ticker Command` refused from chat or from a bare `rawInput` (a `bad-payload`
+  refusal is not counted); `/mock/oldcs?on=1` stands in for an action pasted
+  before this release.
 - `npm run verify:cs` compiles the launcher with and without `System.dll` and
   runs a copy of it on side ports.
 - `npm run verify` 579 checks (was 568), `npm run verify:render` 181 (was 173),
@@ -118,9 +230,11 @@ overlay source needs no refresh.
   are read newest first, 50 at a time, and the reading stops once it holds
   enough finished sets for the strip (**Max ticker items**). With **Top N** on,
   every page is still read.
-- **An event with more than 500 sets says so.** When a poll reads all 500 and
-  more remain, the control page's status line carries a notice, and the strip
-  shows the newest. Before, the older sets were dropped with no word.
+- **A poll stopped by the 500-set limit says so.** When a poll reads all 500
+  and more remain (with **Top N** on, or when those 500 hold fewer finished
+  sets than **Max ticker items**), the control page's status line carries a
+  notice, and the strip shows the newest. A poll that stops early because it
+  has enough says nothing. Before, the older sets were dropped with no word.
 - **Top N above 8 on start.gg now has the standings it needs.** The first page
   asks for as many standings as **Top N** (at least 8, at most 100). Raising
   **Top N** above what the last poll asked for fetches the event again at once.
@@ -186,7 +300,8 @@ the script for each loop. See `docs/THEMING.md`.
 - **A font that loads late no longer leaves a gap or a jump** at the wrap: the
   strip is measured again when a font arrives or the strip changes width.
 - **The logo is not asked for again on every update.** A logo that fails to
-  load hides the left cap; it is tried again after a minute.
+  load hides the left cap; an update that comes a minute or more after the
+  failure tries it again.
 - **A long right cap stops at 40% of the strip** and ends in "…". Change the
   share with `--ticker-cap-max`.
 - A finished match with no scores and no winner reads "P1 vs P2", not a bare
@@ -221,7 +336,9 @@ the script for each loop. See `docs/THEMING.md`.
   look.
 - In real time the place kept by the fade can be off by one frame of crawl.
 - The copy of the ticker in the NFC Broadcast kit is unchanged by this release.
-- The overlay with a refused `?sbport=` still has no check of its own.
+- The overlay with a refused `?sbport=` was checked only in the headless
+  browser (verify:render: it dials nothing, is marked offline and keeps its
+  "waiting for results…" line), not in OBS.
 - The suites ran on Node 22, not Node 20.
 
 ## [1.0.26] — 2026-11-26
@@ -259,8 +376,9 @@ from 1 to 65535 used to fall back to 8080 and now connects to nothing.
 ### Changed
 
 - **A bad `?sbport=` connects to nothing.** The control page says "The port in
-  this page's address was refused"; the overlay stays blank. Fix the number
-  and reload.
+  this page's address was refused"; the overlay stays dimmed on its "waiting
+  for results…" line, as a newly loaded overlay does while Streamer.bot is
+  offline. Fix the number and reload.
 - The control page says when `panel-core.js` did not load at all (its dot is
   red, not green), and when OBS or the browser kept an older copy of it.
 - The control page says when an action is in Streamer.bot's Default queue and
@@ -324,8 +442,9 @@ writes a `config.log` (and later a `config.old.log`) beside `config.json`.
   save overwrote it. Now the sidecar notices the edit at its next save, stops
   saving until you restart it, and the control page says so.
 - **A key from an environment variable is never written into `config.json`.**
-- **API keys no longer appear in errors, the status or the log.** A key the
-  sidecar knows is replaced by a label such as `[start.gg key]`. This includes a
+- **API keys no longer appear in errors, the status or the sidecar's log
+  (`config.log`).** A key the sidecar knows is replaced by a label such as
+  `[start.gg key]`. This includes a
   key pasted by mistake into the end-cap text, the logo address or the message,
   which would otherwise show on the stream.
 - **A crash leaves its reason behind.** The last line of `config.log` says why
@@ -724,7 +843,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...main
+[1.0.36]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...v1.0.36
 [1.0.34]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.32...v1.0.34
 [1.0.32]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.30...v1.0.32
 [1.0.30]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.28...v1.0.30

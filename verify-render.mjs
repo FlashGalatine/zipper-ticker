@@ -6,7 +6,9 @@
 // of its reconnect wait to 0). The refused-port pages get a stand-in WebSocket that never
 // connects (one also hides panel-core's flag from the page, one also keeps panel-core's
 // sb:connection from the page's own listener). Two pages are served the older
-// panel-core.js of 3a8efef, and one a 404 in its place (openPage's route). The overlay
+// panel-core.js of 3a8efef (Release 1.0.24), kept in tools/fixtures/panel-core-1.0.24.js
+// so no git history is needed, and one a 404 in its place (openPage's route). Every page
+// first gets the suite's WebSocket fence (pageWsFence: a socket to the mock only). The overlay
 // pages get more, each named where it is used. The message page and the out-of-order
 // overlay page get crawlDriver, which pauses the crawl and moves a held crawl through the
 // wrap, so their checks do not hang on FADE_THRESHOLD_MS. Most Sprint 7 pages get
@@ -34,19 +36,24 @@
 // First time: npm install (playwright-core is a dev dependency)
 //
 // Uses the mock on HTTP 7476 / WS 8082, and stops with one line, testing nothing,
-// when anything already answers on them. The mock is stopped when the run ends.
+// when anything already answers on them. The mock is stopped when the run ends. The
+// suite's own fence (tools/suite-fence.mjs) keeps this process, the mock and every page
+// off 8080, 7474, 7496 and any host that is not this machine.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { FENCE_PRELOAD, refuseForbiddenPorts, installProcessFence, pageWsFence, waitMockUp } from './tools/suite-fence.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = 7476;
 const WS_PORT = 8082;
 const HTTP = `http://127.0.0.1:${HTTP_PORT}`;
+// The only WebSocket a page may open (pageWsFence, in openPage).
+const WS_URL = `ws://127.0.0.1:${WS_PORT}/`;
 
 // Sends a ticker:status through the mock's Ticker Command, the way the sidecar does
 // (the reserved command __status), and resolves once the mock has answered.
@@ -141,6 +148,12 @@ function portAnswers(port) {
     s.setTimeout(1500, () => done(false));
   });
 }
+// The suite's own fence (Sprint 12 review, finding 26), which does not depend on the pages
+// honouring ?sbport: its ports may not be 8080, 7474 or 7496; in this process nothing
+// connects off the machine or to those ports (tools/net-fence.cjs); the mock gets the same
+// fence; and each page may open a WebSocket to the mock only (pageWsFence, in openPage).
+// Each refusal fails the run with a line of its own.
+refuseForbiddenPorts('verify:render', [HTTP_PORT, WS_PORT]);
 {
   const busy = [];
   for (const port of [HTTP_PORT, WS_PORT]) if (await portAnswers(port)) busy.push(port);
@@ -149,6 +162,7 @@ function portAnswers(port) {
     process.exit(1);
   }
 }
+installProcessFence((line) => check('the suite\'s fence refused nothing in the suite\'s own process', false, line));
 
 let chromium;
 try {
@@ -162,7 +176,8 @@ try {
 // (MOCK_EXIT_WITH_PARENT, with stdin a pipe) it exits by itself if this process is
 // killed outright.
 let mock = null;
-const stopMock = () => { if (mock && mock.exitCode === null) { try { mock.kill(); } catch {} } };
+let mockStopping = false;
+const stopMock = () => { mockStopping = true; if (mock && mock.exitCode === null) { try { mock.kill(); } catch {} } };
 process.on('exit', stopMock);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, () => { stopMock(); process.exit(130); });
 
@@ -244,21 +259,33 @@ function crawlDriver() {
 // and the disk keep theirs. init may be one function or several. initArg, when given, is
 // handed to each. setup, when given, is
 // called with the page before it loads (for routes and listeners of its own).
-async function openPage(label, viewport, url, { init, initArg, route, setup } = {}) {
+// Every page gets pageWsFence first (finding 26 of the Sprint 12 review): its WebSocket
+// opens a socket to the mock (WS_URL) only. Any other address is refused, and the run fails
+// at once with a line naming it; expectFence is for the check of the fence itself, whose
+// refusals are kept in p.fenced instead. A page's own stand-in WebSocket, from init, is
+// added after the fence and replaces it, as before.
+async function openPage(label, viewport, url, { init, initArg, route, setup, expectFence = false } = {}) {
   const page = await browser.newPage({ viewport });
+  await page.addInitScript(pageWsFence, WS_URL);
   for (const f of [].concat(init || [])) await page.addInitScript(f, initArg);
   if (route) await page.route((u) => u.origin === HTTP && u.pathname === route.path, (r) => r.fulfill({ status: route.status ?? 200, contentType: 'application/javascript', body: route.body }));
   if (setup) await setup(page);
   const problems = [];
+  const fenced = [];
   page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
+    if (msg.text().startsWith('[zipper-ws-fence]')) {
+      fenced.push(msg.text());
+      if (!expectFence) check(`${label}: the suite's WebSocket fence refused nothing`, false, msg.text());
+      return;
+    }
     const at = msg.location()?.url || '';
     if (/^http:\/\/127\.0\.0\.1:\d+\/favicon\.ico$/.test(at)) return;
     problems.push(`console error: ${msg.text()} (${at || 'no url'})`);
   });
   await page.goto(url);
-  return { page, label, problems };
+  return { page, label, problems, fenced };
 }
 async function closePage(p) {
   check(`${p.label}: no page error and no console error`, p.problems.length === 0, p.problems.join(' | '));
@@ -278,21 +305,27 @@ const constOf = (name) => { const m = new RegExp(`const ${name} = (\\d+);`).exec
 const FADE_THRESHOLD_MS = constOf('FADE_THRESHOLD_MS');
 const LOGO_RETRY_MS = constOf('LOGO_RETRY_MS');
 const NEAR_MS = Math.min(5000, Math.floor(FADE_THRESHOLD_MS / 2));
+// How much later than a fade's own length its swap may come: ticker.js's wait before it
+// looks (FADE_START_SLACK_MS) and its longest wait after that for the fade to have run
+// (FADE_WAIT_MAX_MS, review finding 12), each 0 when ticker.js has no such figure. The
+// waits for a swap below allow that on top of the longest fade here (1 s), and 3 s more.
+const FADE_SWAP_LATE_MS = (constOf('FADE_START_SLACK_MS') || 0) + (constOf('FADE_WAIT_MAX_MS') || 0);
+const SWAP_WAIT_MS = 1000 + FADE_SWAP_LATE_MS + 3000;
 
 try {
-  mock = spawn(process.execPath, [resolve(__dirname, 'mock-sb-server.mjs')], {
+  // The mock gets the fence too, and counts as up only once it says it holds both its ports
+  // (waitMockUp, finding 29 of the Sprint 12 review): an answer on them could come from a
+  // mock another run left there. If it exits before the run stops it, the run fails.
+  mock = spawn(process.execPath, ['--require', FENCE_PRELOAD, resolve(__dirname, 'mock-sb-server.mjs')], {
     env: { ...mockEnv, SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), MOCK_EXIT_WITH_PARENT: '1', MOCK_ARG_BLEED: '' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let mockOut = '';
   mock.stdout.on('data', (d) => { mockOut = (mockOut + d).slice(-20000); });
   mock.stderr.on('data', (d) => { mockOut = (mockOut + d).slice(-20000); });
-  let up = false;
-  for (let i = 0; i < 80 && !up && mock.exitCode === null; i++) {
-    try { up = (await fetch(`${HTTP}/mock/stats`)).ok; } catch {}
-    if (!up) await sleep(100);
-  }
-  if (!up) throw new Error(`the mock server did not come up (${mock.exitCode === null ? 'no answer in 8 s' : `it exited with code ${mock.exitCode}`})\n${mockOut}`);
+  const up = await waitMockUp(mock, () => mockOut);
+  if (!up.up) throw new Error(`the mock server did not come up (${up.why})\n${mockOut}`);
+  mock.on('exit', (code) => { if (!mockStopping) check('the mock kept running until the run stopped it', false, `it exited by itself with code ${code}\n${mockOut}`); });
 
   // Preload the sample payload so sync-on-connect paints the strip immediately.
   await fetch(`${HTTP}/mock/push`, {
@@ -306,6 +339,18 @@ try {
   }
   if (!browser) throw new Error('no system Edge/Chrome and no bundled Chromium — run: npx playwright-core install chromium');
   console.log(`browser: ${launchedWith} ${browser.version()}`);
+
+  // Finding 26 of the Sprint 12 review: the suite's own WebSocket fence. A control page whose
+  // ?sbport names a free port (one nothing listens on, so even a page without the fence
+  // reaches nothing) dials it: the fence refuses the dial and names it, and opens no socket.
+  {
+    const dead = await new Promise((res, rej) => { const s = createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => res(port)); }); });
+    const p = await openPage('fence check control page', { width: 700, height: 900 }, `${HTTP}/zipper-shared/control.html?sbport=${dead}`, { expectFence: true });
+    const refused = await waitUntil(() => p.page.evaluate(() => (window.__zipperWsFenceRefused || [])[0] || null), 5000, 50);
+    check('finding 26 (Sprint 12 review): the suite\'s WebSocket fence: a page whose address dials another port (a free one here) opens no socket there; the dial is refused and named in a console line',
+      refused === `ws://127.0.0.1:${dead}/` && p.fenced.length >= 1 && p.fenced[0].includes(`ws://127.0.0.1:${dead}/`), JSON.stringify({ refused, fenced: p.fenced.slice(0, 2) }));
+    await closePage(p);
+  }
 
   for (const w of [1920, 640]) {
     const p = await openPage(`${w}px page`, { width: w, height: 72 }, `${HTTP}/zipper-overlay/ticker.html?w=${w}&sbport=${WS_PORT}`);
@@ -1120,9 +1165,22 @@ try {
         refused.sb === 'Streamer.bot refused Ticker Command: Something else went wrong' && refused.sbShown && refusedGone.sb === '',
         JSON.stringify({ refused, refusedGone }));
 
-      // A ticker:error with a code (row 9.4 adds one): the message, then the code. It clears
-      // on a status as well as on an echo.
+      // What ends a ticker:error line (the owner's ruling on Sprint 12 review finding 13): the
+      // echo of a command this page sent, an announcement, or a reconnect. A status does not:
+      // the sidecar sends one straight after most pushes of its own, so a failed push's line
+      // would go within one round trip. Each status below is read once the status line shows
+      // its mark: the page handles a status in one go, so by then the banner is as the status
+      // left it. statusLine gives the status line's text; sbNoteIs waits for the banner to
+      // read exactly `text` (the read after it compares the text, so a wait that ran out
+      // fails the check).
+      const statusLine = () => page.evaluate(() => document.getElementById('status')?.textContent || '');
+      const statusHas = (mark) => page.waitForFunction((m) => (document.getElementById('status')?.textContent || '').includes(m), mark, { timeout: 4000 }).catch(() => {});
+      const sbNoteIs = (text) => page.waitForFunction((t) => (document.getElementById('sb-note')?.textContent ?? 'none') === t, text, { timeout: 4000 }).catch(() => {});
+      // A ticker:error with a code (row 9.4 adds one): the message, then the code. The
+      // ticker:update that puts the store back comes after it and does not end the line, and
+      // nor does the status after that; the next click's echo does.
       let coded = null;
+      let codedAfterStatus = null;
       try {
         await fetch(`${HTTP}/mock/push`, { method: 'POST', body: JSON.stringify({ type: 'ticker:error', message: 'A coded failure', code: 'ZIP_E42' }) });
         await sbNoteHas(/A coded failure/);
@@ -1131,16 +1189,21 @@ try {
         await fetch(`${HTTP}/mock/push`, { method: 'POST', body: sampleText }); // the store as the checks below expect it
       }
       await sendStatus(statusOf({ lastError: 'banner status mark' }));
-      await page.waitForFunction(() => (document.getElementById('sb-note')?.textContent ?? 'none') === '', null, { timeout: 4000 }).catch(() => {});
+      await statusHas('banner status mark');
+      codedAfterStatus = { ...(await notesOf(page)), status: await statusLine() };
+      await page.click('#btn-poll');
+      await sbNoteIs('');
       const codedGone = await notesOf(page);
-      check('control (row 6.2): a ticker:error that carries a code shows its message with the code after it, and a status clears the line',
-        coded?.sb === 'A Zipper action failed in Streamer.bot: A coded failure (ZIP_E42). See Streamer.bot\'s log.' && codedGone.sb === '',
-        JSON.stringify({ coded, codedGone }));
+      check('control (row 6.2; Sprint 12 review, finding 13): a ticker:error that carries a code shows its message with the code after it; a ticker:update and then a status leave the line as it was, and the next click\'s echo clears it',
+        coded?.sb === 'A Zipper action failed in Streamer.bot: A coded failure (ZIP_E42). See Streamer.bot\'s log.'
+          && codedAfterStatus.status.includes('banner status mark') && codedAfterStatus.sb === coded.sb && codedAfterStatus.sbShown && codedGone.sb === '',
+        JSON.stringify({ coded, codedAfterStatus, codedGone }));
 
       // ticker:error's sender (the owner's ruling of 2026-11-27): an action pasted from 1.0.32
       // adds action, one pasted before sends none. The page does not read it: the same error
-      // reads the same with action absent, naming the action that sent it, or naming another,
-      // and a status still clears each. Each is read once the line before it has cleared.
+      // reads the same with action absent, naming the action that sent it, or naming another;
+      // a status leaves each, and the next click's echo clears each. Each is read once the
+      // line before it has cleared.
       const senderBanners = {};
       try {
         const base = { type: 'ticker:error', code: 'exception', message: 'Ticker Push threw an exception' };
@@ -1149,30 +1212,56 @@ try {
           await sbNoteHas(/Ticker Push threw an exception/);
           const shown = await notesOf(page);
           await sendStatus(statusOf({ lastError: `sender mark ${key}` }));
-          await page.waitForFunction(() => (document.getElementById('sb-note')?.textContent ?? 'none') === '', null, { timeout: 4000 }).catch(() => {});
+          await statusHas(`sender mark ${key}`);
+          const kept = { ...(await notesOf(page)), status: await statusLine() };
+          await page.click('#btn-poll');
+          await sbNoteIs('');
           const gone = await notesOf(page);
-          senderBanners[key] = { sb: shown?.sb, shown: shown?.sbShown, gone: gone?.sb };
+          senderBanners[key] = { sb: shown?.sb, shown: shown?.sbShown, kept: kept.status.includes(`sender mark ${key}`) ? kept.sb : `(status not shown: ${kept.status})`, gone: gone?.sb };
         }
       } finally {
         await fetch(`${HTTP}/mock/push`, { method: 'POST', body: sampleText }); // the store as the checks below expect it
       }
-      check('control (the owner\'s ruling of 2026-11-27): a ticker:error reads the same with its action absent (an older paste), naming the action that sent it, or naming another: "A Zipper action failed in Streamer.bot: Ticker Push threw an exception. See Streamer.bot\'s log.", and a status clears each; the page does not read the field',
+      check('control (the owner\'s ruling of 2026-11-27; Sprint 12 review, finding 13): a ticker:error reads the same with its action absent (an older paste), naming the action that sent it, or naming another: "A Zipper action failed in Streamer.bot: Ticker Push threw an exception. See Streamer.bot\'s log."; a status leaves each, and the next click\'s echo clears each; the page does not read the field',
         ['absent', 'own', 'other'].every((k) => senderBanners[k]?.sb === 'A Zipper action failed in Streamer.bot: Ticker Push threw an exception. See Streamer.bot\'s log.'
-          && senderBanners[k].shown === true && senderBanners[k].gone === ''),
+          && senderBanners[k].shown === true && senderBanners[k].kept === senderBanners[k].sb && senderBanners[k].gone === ''),
         JSON.stringify(senderBanners));
 
       // Ticker Push refusing a payload (row 9.4), through the mock's copy of it: the message,
-      // then its code, and the log named once. The stored payload is left as it was.
+      // then its code, and the log named once. The stored payload is left as it was. The
+      // status is sent straight after the push, as the sidecar sends one after most pushes of
+      // its own: the line stays (finding 13), and the next click's echo clears it.
       let badPayload = null;
       await doAction('Ticker Push', { tickerPayload: 'abc' });
-      await sbNoteHas(/not a JSON object/);
-      badPayload = await notesOf(page);
       await sendStatus(statusOf({ lastError: 'banner status mark 2' }));
-      await page.waitForFunction(() => (document.getElementById('sb-note')?.textContent ?? 'none') === '', null, { timeout: 4000 }).catch(() => {});
+      await statusHas('banner status mark 2');
+      badPayload = { ...(await notesOf(page)), status: await statusLine() };
+      await page.click('#btn-poll');
+      await sbNoteIs('');
       const badPayloadGone = await notesOf(page);
-      check('control (row 9.4): Ticker Push refusing a payload reads "A Zipper action failed in Streamer.bot: tickerPayload is not a JSON object (bad-payload). See Streamer.bot\'s log.", and a status clears it',
-        badPayload?.sb === 'A Zipper action failed in Streamer.bot: tickerPayload is not a JSON object (bad-payload). See Streamer.bot\'s log.' && badPayloadGone.sb === '',
+      check('control (row 9.4; Sprint 12 review, finding 13): Ticker Push refusing a payload reads "A Zipper action failed in Streamer.bot: tickerPayload is not a JSON object (bad-payload). See Streamer.bot\'s log."; a status sent straight after the push, as the sidecar sends one, leaves it, and the next click\'s echo clears it',
+        badPayload.status.includes('banner status mark 2') && badPayload.sb === 'A Zipper action failed in Streamer.bot: tickerPayload is not a JSON object (bad-payload). See Streamer.bot\'s log.'
+          && badPayload.sbShown && badPayloadGone.sb === '',
         JSON.stringify({ badPayload, badPayloadGone }));
+
+      // Another sender's command (a Stream Deck's, or chat's; here a client of the suite's
+      // own) is not this page's echo, and leaves the line too (finding 13): the page never
+      // sent `stop` here. A test listener added now runs after the page's own, so once it
+      // has seen the command the page has handled it. An announcement (here the mock's
+      // dev helper) then ends the line.
+      await page.evaluate(() => { window.__seenCommands = []; window.addEventListener('ticker:command', (e) => window.__seenCommands.push((e.detail || {}).command)); });
+      await doAction('Ticker Push', { tickerPayload: 'abc' });
+      await sbNoteHas(/not a JSON object/);
+      await doAction('Ticker Command', { command: 'stop' });
+      await page.waitForFunction(() => (window.__seenCommands || []).includes('stop'), null, { timeout: 4000 }).catch(() => {});
+      const afterForeign = { ...(await notesOf(page)), seenStop: await page.evaluate(() => (window.__seenCommands || []).includes('stop')) };
+      await fetch(`${HTTP}/mock/announce?text=${enc('Banner check announcement')}&kind=custom&duration=2`);
+      await sbNoteIs('');
+      const afterAnnouncement = await notesOf(page);
+      check('control (Sprint 12 review, finding 13): a command another sender ran through Ticker Command leaves the ticker:error line, and an announcement ends it',
+        afterForeign.seenStop === true && afterForeign.sb === 'A Zipper action failed in Streamer.bot: tickerPayload is not a JSON object (bad-payload). See Streamer.bot\'s log.'
+          && afterForeign.sbShown && afterAnnouncement.sb === '',
+        JSON.stringify({ afterForeign, afterAnnouncement }));
 
       // The ticker:error line clears on a reconnect. Ticker Command is silent after the
       // reconnect, so the probe's echo (which would clear it too) never comes, and "did
@@ -1214,8 +1303,8 @@ try {
       await page.click('#btn-poll');
       await page.waitForFunction(() => !/Default queue/.test(document.getElementById('page-note')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
       const outOfDefault = await notesOf(page);
-      check('control (row 6.2): an answer naming the Default queue for Ticker Command puts the note under the status line; a later answer naming another queue takes it away',
-        /^Ticker Command is in Streamer\.bot's Default queue/.test(inDefault?.page || '') && !/Default queue/.test(outOfDefault.page || ''),
+      check('control (row 6.2): an answer naming the Default queue for Ticker Command puts the note under the status line, with no "(as of connect)" (that is for Ticker Push alone); a later answer naming another queue takes it away',
+        /^Ticker Command is in Streamer\.bot's Default queue/.test(inDefault?.page || '') && !/as of connect/.test(inDefault?.page || '') && !/Default queue/.test(outOfDefault.page || ''),
         JSON.stringify({ inDefault, outOfDefault }));
 
       // A click, and an announcement, while Streamer.bot is offline: nothing is sent, and
@@ -1354,7 +1443,8 @@ try {
   }
 
   // The Default queue (row 6.2): the mock answers "Default" for Ticker Push only, which a
-  // page hears in the reply to its connect-sync.
+  // page hears in the reply to its connect-sync, the one Ticker Push it sends. So the note
+  // says it is as of connect (the owner's ruling on Sprint 12 review finding 14).
   {
     await mockSwitch(`/mock/queue?name=${enc('Ticker Push')}&queue=Default`);
     let p = null;
@@ -1366,9 +1456,66 @@ try {
     } finally {
       await mockSwitch(`/mock/queue?name=${enc('Ticker Push')}&queue=`);
     }
-    check('control (row 6.2): with Ticker Push in the Default queue (its replies only), the page says so, names Ticker Push and not Ticker Command as the one in it, and points to README, setup step 1',
-      /^Ticker Push is in Streamer\.bot's Default queue/.test(text || '') && !/Ticker Command is in/.test(text || '') && (text || '').includes('README, setup step 1'),
+    check('control (row 6.2; Sprint 12 review, finding 14): with Ticker Push in the Default queue (its replies only), the page says so as of connect, names Ticker Push and not Ticker Command as the one in it, and points to README, setup step 1',
+      /^Ticker Push \(as of connect\) is in Streamer\.bot's Default queue, /.test(text || '') && !/Ticker Command is in/.test(text || '') && (text || '').includes('README, setup step 1'),
       JSON.stringify(text));
+    if (p) await closePage(p);
+  }
+
+  // Ticker Push missing or refused (Sprint 12 review, finding 14; the owner's ruling: the
+  // line goes on any ticker:update). The page sends Ticker Push only as its connect-sync, so
+  // no answer of its own would end that line before a reconnect. Here Ticker Push is missing
+  // when the page connects, then made again, and a ticker:update comes (here through the
+  // mock's push; the sidecar's next push in use). A refusal of Ticker Push (raised as
+  // panel-core raises one, as the banner block does for Ticker Command) goes the same way.
+  // A line about another action stays. The 10 s status probe is held back
+  // (noProbeInterval). A test listener added after load runs after the page's own, so once
+  // it has counted an update the page has handled it.
+  {
+    await mockSwitch(`/mock/missing?name=${enc('Ticker Push')}&on=1`);
+    let p = null;
+    const seen = {};
+    try {
+      p = await openPage('Ticker Push missing control page', { width: 700, height: 900 }, controlUrl, { init: noProbeInterval });
+      const { page } = p;
+      const updates = () => page.evaluate(() => window.__updates || 0);
+      const pushAndRead = async () => {
+        const before = await updates();
+        await fetch(`${HTTP}/mock/push`, { method: 'POST', body: sampleText });
+        await page.waitForFunction((n) => (window.__updates || 0) > n, before, { timeout: 4000 }).catch(() => {});
+        return { ...(await notesOf(page)), updated: (await updates()) > before };
+      };
+      await page.waitForFunction(() => /Action missing/.test(document.getElementById('sb-note')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      seen.missing = await notesOf(page);
+      await mockSwitch(`/mock/missing?name=${enc('Ticker Push')}&on=0`);
+      await page.evaluate(() => { window.__updates = 0; window.addEventListener('ticker:update', () => { window.__updates++; }); });
+      seen.missingGone = await pushAndRead();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sb:action-error', {
+        detail: { action: 'Ticker Push', id: 'render-push-refused', sync: true, code: 'error', error: 'Push went wrong' },
+      })));
+      seen.refused = await notesOf(page);
+      seen.refusedGone = await pushAndRead();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sb:action-error', {
+        detail: { action: 'Ticker Command', id: 'render-cmd-refused', sync: false, code: 'error', error: 'Command went wrong' },
+      })));
+      seen.otherRefused = await pushAndRead();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('sb:action-error', {
+        detail: { action: 'Ticker Announce', id: 'render-ann-missing', sync: false, code: 'action-missing', error: "The action 'Ticker Announce' was not found" },
+      })));
+      seen.otherMissing = await pushAndRead();
+    } finally {
+      await mockSwitch(`/mock/missing?name=${enc('Ticker Push')}&on=0`);
+    }
+    check('control (Sprint 12 review, finding 14): "Action missing" for Ticker Push, from the connect-sync\'s answer, goes on the next ticker:update once the action is there; a refusal of Ticker Push goes on the next one too',
+      seen.missing?.sb === 'Action missing: Streamer.bot has no action named "Ticker Push". Create it and paste its code (README, setup step 1).' && seen.missing.sbShown
+        && seen.missingGone?.updated === true && seen.missingGone.sb === '' && !seen.missingGone.sbShown
+        && seen.refused?.sb === 'Streamer.bot refused Ticker Push: Push went wrong' && seen.refusedGone?.updated === true && seen.refusedGone.sb === '',
+      JSON.stringify(seen));
+    check('control (Sprint 12 review, finding 14): a ticker:update leaves a line about another action: a refusal of Ticker Command stays, and so does Ticker Announce missing',
+      seen.otherRefused?.updated === true && seen.otherRefused.sb === 'Streamer.bot refused Ticker Command: Command went wrong' && seen.otherRefused.sbShown
+        && seen.otherMissing?.updated === true && seen.otherMissing.sb === 'Action missing: Streamer.bot has no action named "Ticker Announce". Create it and paste its code (README, setup step 1).'
+        && seen.otherMissing.sbShown,
+      JSON.stringify({ otherRefused: seen.otherRefused, otherMissing: seen.otherMissing }));
     if (p) await closePage(p);
   }
 
@@ -1459,6 +1606,101 @@ try {
     } finally {
       await mockSwitch(`/mock/silent?name=${enc('Ticker Command')}&on=0`);
     }
+    await closePage(p);
+  }
+
+  // A checkbox click that never reached Ticker Command (review finding 15): the box goes
+  // back to what the last status said, unmarked, so it shows the live state and a second
+  // click sends what the first one meant. (1) Streamer.bot refuses the click (the mock's
+  // missing switch); (2) Streamer.bot is offline, so nothing is sent; (3) the click waits
+  // behind another one and a close drops it; (4) the click is on its way at a close, so it
+  // may not have run. After each, a status that carries the old state leaves both boxes
+  // unmarked and showing it. The 10 s status probe is held back here (noProbeInterval).
+  {
+    const p = await openPage('checkbox control page', { width: 700, height: 900 }, controlUrl, { init: noProbeInterval });
+    const { page } = p;
+    const r = {};
+    let n = 0;
+    // The boxes' live state in every status here: Auto start/stop on, the message off.
+    const liveState = { auto: { enabled: true, eventState: null, startAt: null, waitingUntil: null, stopped: null }, message: { enabled: false, text: '' } };
+    // Sends that status with a marker; gives whether the page showed it.
+    const status = async () => {
+      const mark = `checkbox status ${++n}`;
+      await sendStatus(statusOf({ lastError: mark, ...liveState }));
+      return page.waitForFunction((t) => document.getElementById('status').textContent.includes(t), mark, { timeout: 5000 }).then(() => true, () => false);
+    };
+    const boxes = () => page.evaluate(() => {
+      const b = (id) => { const el = document.getElementById(id); return { checked: el.checked, dirty: el.classList.contains('dirty') }; };
+      return { autosched: b('autosched'), msgon: b('msgon'), note: document.getElementById('page-note').textContent, sb: document.getElementById('sb-note').textContent };
+    });
+    // Both boxes show the live state, unmarked.
+    const isLive = (b) => !!b && b.autosched.checked === true && b.autosched.dirty === false && b.msgon.checked === false && b.msgon.dirty === false;
+    const online = () => page.waitForSelector('body:not(.offline)', { timeout: 12000 }).catch(() => {});
+    try {
+      await online();
+      r.firstSeen = await status();
+      r.start = await boxes();
+      // (1) Refused: Streamer.bot has no Ticker Command.
+      await mockSwitch(`/mock/missing?name=${enc('Ticker Command')}&on=1`);
+      try {
+        await page.click('#autosched');
+        await page.waitForFunction(() => /Action missing/.test(document.getElementById('sb-note').textContent), null, { timeout: 4000 }).catch(() => {});
+        r.refused = await boxes();
+      } finally {
+        await mockSwitch(`/mock/missing?name=${enc('Ticker Command')}&on=0`);
+      }
+      r.refusedSeen = await status();
+      r.refusedAfter = await boxes();
+      // (2) Offline: both boxes clicked while the socket is closed.
+      await page.evaluate(() => fetch('/mock/kick'));
+      await page.waitForSelector('body.offline', { timeout: 3000 }).catch(() => {});
+      r.offline = await page.evaluate(() => {
+        document.getElementById('autosched').click();
+        document.getElementById('msgon').click();
+        return document.body.classList.contains('offline');
+      });
+      r.offlineBoxes = await boxes();
+      await online();
+      r.offlineSeen = await status();
+      r.offlineAfter = await boxes();
+      // (3) and (4): Ticker Command answers ok and never runs (the mock's silent switch), so
+      // the request on its way holds the next one for 800 ms; the page asks for the kick
+      // itself, right after the clicks, well inside that.
+      const dropped = async (ids) => {
+        await mockSwitch(`/mock/silent?name=${enc('Ticker Command')}&on=1`);
+        try {
+          await page.evaluate(async (list) => {
+            for (const id of list) document.getElementById(id).click();
+            await fetch('/mock/kick');
+          }, ids);
+          await page.waitForSelector('body.offline', { timeout: 3000 }).catch(() => {});
+          return await boxes();
+        } finally {
+          await mockSwitch(`/mock/silent?name=${enc('Ticker Command')}&on=0`);
+          await online();
+        }
+      };
+      r.waiting = await dropped(['btn-poll', 'autosched']);
+      r.waitingSeen = await status();
+      r.waitingAfter = await boxes();
+      r.onItsWay = await dropped(['msgon']);
+      r.onItsWaySeen = await status();
+      r.onItsWayAfter = await boxes();
+    } finally {
+      for (const sw of ['missing', 'silent']) await mockSwitch(`/mock/${sw}?name=${enc('Ticker Command')}&on=0`);
+    }
+    check('control (review finding 15): an Auto start/stop click that Streamer.bot refuses ("Action missing") puts the box back as the last status had it, unmarked, and a status after it that carries that state leaves it so',
+      r.firstSeen && isLive(r.start) && /Action missing/.test(r.refused?.sb || '') && isLive(r.refused) && r.refusedSeen && isLive(r.refusedAfter),
+      JSON.stringify({ start: r.start, refused: r.refused, refusedSeen: r.refusedSeen, refusedAfter: r.refusedAfter }));
+    check('control (review finding 15): Auto start/stop and "Show this instead of results" clicked while Streamer.bot is offline (nothing sent) go back as the last status had them, unmarked, with the note that the click was not sent; a status after the reconnect that carries that state leaves them so',
+      r.offline === true && isLive(r.offlineBoxes) && r.offlineBoxes.note === 'Not connected to Streamer.bot: that click was not sent.' && r.offlineSeen && isLive(r.offlineAfter),
+      JSON.stringify({ offline: r.offline, offlineBoxes: r.offlineBoxes, offlineSeen: r.offlineSeen, offlineAfter: r.offlineAfter }));
+    check('control (review finding 15): an Auto start/stop click waiting behind another at a close (never sent) goes back as the last status had it, unmarked, with the note that 1 click was not sent; a status after the reconnect that carries that state leaves it so',
+      isLive(r.waiting) && /^1 click was not sent/.test(r.waiting?.note || '') && r.waitingSeen && isLive(r.waitingAfter),
+      JSON.stringify({ waiting: r.waiting, waitingSeen: r.waitingSeen, waitingAfter: r.waitingAfter }));
+    check('control (review finding 15): a "Show this instead of results" click on its way at a close (it may not have run) goes back as the last status had it, unmarked, until a status says otherwise; a status after the reconnect that carries the old state leaves it so',
+      isLive(r.onItsWay) && /^The last click may not have run/.test(r.onItsWay?.note || '') && r.onItsWaySeen && isLive(r.onItsWayAfter),
+      JSON.stringify({ onItsWay: r.onItsWay, onItsWaySeen: r.onItsWaySeen, onItsWayAfter: r.onItsWayAfter }));
     await closePage(p);
   }
 
@@ -1563,6 +1805,43 @@ try {
     await closePage(p);
   }
 
+  // Another sender's payload (review finding 16): the preview skips what the overlay skips,
+  // so it never keeps the payload before. A null or other non-object entry among the
+  // matches or standings is passed over; a matches, standings or message.lines that is not
+  // an array counts as empty; and of the message lines only those with text are shown.
+  // Each payload goes through the mock's push path, as a Ticker Push would broadcast it.
+  {
+    const p = await openPage('null-entry control page', { width: 700, height: 900 }, controlUrl);
+    const { page } = p;
+    const r = {};
+    try {
+      await page.waitForSelector('#preview .m', { timeout: 8000 });
+      const base = { type: 'ticker:update', generatedAt: new Date().toISOString(), caps: { text: '', logo: '' } };
+      const pushed = async (payload, name) => {
+        await fetch(`${HTTP}/mock/push`, { method: 'POST', body: JSON.stringify({ ...base, ...payload }) });
+        await page.waitForFunction((n) => document.getElementById('preview').textContent.includes(n), name, { timeout: 5000 }).catch(() => {});
+        return page.evaluate(() => ({ text: document.getElementById('preview').textContent, rows: Array.from(document.querySelectorAll('#preview .m'), (e) => e.textContent) }));
+      };
+      r.nulls = await pushed({
+        tournament: { name: 'Null entry check' },
+        matches: [null, { id: 'n1', round: 'R1', state: 'in_progress', p1: { name: 'Ann', score: 1 }, p2: { name: 'Bo', score: 0 }, winner: 0 }, 7],
+        standings: [null, { placement: 1, name: 'Cy' }, 'x'],
+      }, 'Null entry check');
+      r.notLists = await pushed({ tournament: { name: 'Not a list check' }, matches: {}, standings: 5, message: { lines: { length: 1 } } }, 'Not a list check');
+      r.lines = await pushed({ tournament: { name: 'Lines check' }, matches: [], standings: [], message: { lines: [null, '  ', 'Only this line'] } }, 'Only this line');
+    } finally {
+      await fetch(`${HTTP}/mock/push`, { method: 'POST', body: sampleText });
+    }
+    const errors = p.problems.filter((x) => x.startsWith('page error'));
+    check('control (review finding 16): the preview skips what the overlay skips: a null or non-object match or standing is passed over (the rest is drawn), a matches, standings or message.lines that is not an array counts as empty, and only message lines with text are shown; the listener raises no page error and the preview never keeps the payload before',
+      errors.length === 0
+        && JSON.stringify(r.nulls?.rows) === JSON.stringify(['Null entry check', 'R1LIVE Ann 1–0 Bo', '#1 Cy'])
+        && JSON.stringify(r.notLists?.rows) === JSON.stringify(['Not a list check'])
+        && JSON.stringify(r.lines?.rows) === JSON.stringify(['Only this line']),
+      JSON.stringify({ errors, ...r }));
+    await closePage(p);
+  }
+
   // A refused ?sbport (the owner's ruling of 2026-11-26): a value that is not a port from
   // 1 to 65535 dials nothing, and the banner says so, in place of "Streamer.bot offline".
   // This page's WebSocket is a stand-in that records each address it is given and never
@@ -1652,18 +1931,22 @@ try {
     await closePage(p);
   }
 
-  // An older cached panel-core.js (S2): the copy at 3a8efef (Release 1.0.24) is served in
-  // place of the current one, to this page only (openPage's route; the mock and the disk
+  // An older cached panel-core.js (S2): the copy from 3a8efef (Release 1.0.24, tag v1.0.24;
+  // its blob c894d5f0ed49ad01b2bebe95bda13e62b1aba04e) is served in place of the current
+  // one, to this page only (openPage's route; the mock and the disk
   // keep the current file). It sets no __ZIPPER_PANEL_CORE, raises no sb:* event, and its
   // send functions return true, not a request id. The page must say an older copy is
   // loaded, throw nothing (closePage checks), and still show the connection the old core
   // reports through body.offline. It dials the mock (?sbport is the mock's port).
   {
-    const old = spawnSync('git', ['show', '3a8efef:zipper-shared/panel-core.js'], { cwd: __dirname, encoding: 'utf8' });
-    if (old.status !== 0 || !old.stdout) {
-      check('control (S2): the 3a8efef panel-core.js can be read with git show', false, String(old.stderr || old.error?.message || '').trim());
+    // The 1.0.24 file is kept in tools/fixtures (finding 30 of the Sprint 12 review), so the
+    // run needs no git history; it is served with LF line ends, as the release had it.
+    const old = { text: null, error: '' };
+    try { old.text = (await readFile(resolve(__dirname, 'tools', 'fixtures', 'panel-core-1.0.24.js'), 'utf-8')).replace(/\r\n/g, '\n'); } catch (err) { old.error = String(err && err.message); }
+    if (!old.text) {
+      check('control (S2): the 1.0.24 panel-core.js fixture (tools/fixtures/panel-core-1.0.24.js) can be read', false, old.error);
     } else {
-      const p = await openPage('old panel-core control page', { width: 700, height: 900 }, controlUrl, { route: { path: '/zipper-shared/panel-core.js', body: old.stdout } });
+      const p = await openPage('old panel-core control page', { width: 700, height: 900 }, controlUrl, { route: { path: '/zipper-shared/panel-core.js', body: old.text } });
       const { page } = p;
       let r = null;
       try {
@@ -1704,7 +1987,7 @@ try {
           return realSend.call(this, data);
         };
       };
-      const q = await openPage('old panel-core echo control page', { width: 700, height: 900 }, controlUrl, { init: echoInit, route: { path: '/zipper-shared/panel-core.js', body: old.stdout } });
+      const q = await openPage('old panel-core echo control page', { width: 700, height: 900 }, controlUrl, { init: echoInit, route: { path: '/zipper-shared/panel-core.js', body: old.text } });
       const announced = (text) => q.page.evaluate((t) => window.__sentFrames.filter((f) => {
         try { const j = JSON.parse(f); return j.request === 'DoAction' && j.action?.name === 'Ticker Announce' && j.args?.text === t; } catch { return false; }
       }).length, text);
@@ -1795,10 +2078,12 @@ try {
   // push path and one through its connect-sync replay. Each of these pages also records,
   // after every change to #track (a MutationObserver, so in the same task as the change,
   // before any frame), which ticker-scroll animation runs, how far in it is, its duration
-  // and the loop's end (--seg-w), and each start of the fade (crawlProbe). Not every frame:
+  // and the loop's end (--seg-w), each start of the fade, and each swap under it with where
+  // the fade's opacity transition was then (crawlProbe). Not every frame:
   // headless Edge runs requestAnimationFrame only 1 to 3 times a second while a composited
   // transform animation runs, so a frame-by-frame record misses most of what happens; the
-  // two-frame waits in seek() take a second or two for the same reason. The fade threshold is
+  // two-frame waits in seek() take a second or two for the same reason, and a fade's swap,
+  // which waits for the fade to have run, comes about 2 s after it starts. The fade threshold is
   // ticker.js's FADE_THRESHOLD_MS, read from its source: the held cases are NEAR_MS (5 s, or
   // half the threshold when that is less than 10 s) from the wrap, and the cases that must
   // take the fade (or must not, with no change) run a loop of about 190 s or more (?speed=10) and
@@ -1817,7 +2102,7 @@ try {
     });
     const blankOf = (name) => ({ ...sample, tournament: { ...sample.tournament, name }, matches: [], standings: [] });
     const crawlProbe = () => {
-      const c = { updates: 0, frames: [], ids: new Map(), next: 1, fades: 0, pips: 0, fadeAt: null, swapAfter: [] };
+      const c = { updates: 0, frames: [], ids: new Map(), next: 1, fades: 0, pips: 0, fadeAt: null, swapAfter: [], fadeTr: null, swapState: [] };
       window.__crawl = c;
       window.addEventListener('ticker:update', () => { c.updates++; });
       // Every animationiteration that is not the crawl's own (the LIVE pip's blink), wherever it starts.
@@ -1834,10 +2119,19 @@ try {
           if (c.frames.length > 6000) c.frames.splice(0, 2000);
         }
         const fadingNow = t.classList.contains('swap-fade');
-        if (fadingNow && !fadingWas) { c.fades++; c.fadeAt = performance.now(); }
+        // The opacity transition the fade started (review finding 12), kept to read at the swap.
+        if (fadingNow && !fadingWas) { c.fades++; c.fadeAt = performance.now(); c.fadeTr = t.getAnimations().find((x) => x.transitionProperty === 'opacity') || null; }
         fadingWas = fadingNow;
-        // How long after a fade started the copies were replaced (the swap under it).
-        if (c.fadeAt !== null && (muts || []).some((m) => m.type === 'childList')) { c.swapAfter.push(performance.now() - c.fadeAt); c.fadeAt = null; }
+        // How long after a fade started the copies were replaced (the swap under it), and
+        // where the fade's transition was then: 'finished' when the track had faded out. One
+        // still pending or running is cancelled by the swap's own class change, so it reads
+        // 'idle' here ('none': the fade started no transition).
+        if (c.fadeAt !== null && (muts || []).some((m) => m.type === 'childList')) {
+          c.swapAfter.push(performance.now() - c.fadeAt);
+          c.swapState.push(c.fadeTr ? c.fadeTr.playState : 'none');
+          c.fadeAt = null;
+          c.fadeTr = null;
+        }
       };
       // The track exists once the document is parsed; the first crawl comes later, over the socket.
       document.addEventListener('readystatechange', () => {
@@ -1943,6 +2237,7 @@ try {
         fades: () => c.fades,
         pips: () => c.pips,
         swapAfter: () => c.swapAfter.slice(),
+        swapState: () => c.swapState.slice(),
         // Each copy's width in the strip's own px (a transform on the strip not counted).
         layoutWidths: () => segs().map((e) => parseFloat(getComputedStyle(e).width)),
         async settle(n = 3) { for (let k = 0; k < n; k++) await frame(); return true; },
@@ -2088,8 +2383,10 @@ try {
           && JSON.stringify(at.after.copies) === JSON.stringify(at.before.copies) && at.after.fading === true
           && !!at.after.transition && String(at.after.transition.to) === '0',
         JSON.stringify({ d, before: at.before.offset, after: at.after.offset, fading: at.after.fading, transition: at.after.transition, copies: at.after.copies.map((c) => c.slice(0, 40)) }));
-      await sleep(700); // past the fade's two halves
-      const faded = await zt(page, () => ({ copies: window.__zt.copies(), fading: window.__zt.fading(), segW: window.__zt.segW(), widths: window.__zt.widths(), dur: window.__zt.dur(), frames: window.__zt.frames(), fades: window.__zt.fades() }));
+      // The swap: it waits for the fade to have run, which in this headless browser (few
+      // frames) can be well past the fade's declared length.
+      await page.waitForFunction(() => window.__zt.swapAfter().length >= 1 && !window.__zt.fading(), null, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {});
+      const faded = await zt(page, () => ({ copies: window.__zt.copies(), fading: window.__zt.fading(), segW: window.__zt.segW(), widths: window.__zt.widths(), dur: window.__zt.dur(), frames: window.__zt.frames(), fades: window.__zt.fades(), swapAfter: window.__zt.swapAfter(), swapState: window.__zt.swapState() }));
       const fadedId = await zt(page, () => window.__zt.id());
       const firstNew = faded.frames.find((f) => f.id === fadedId);
       const lf = loopFrames(faded.frames, 10);
@@ -2102,6 +2399,9 @@ try {
           && Math.abs(faded.segW - faded.widths[0]) <= 0.5 && Math.abs(faded.dur - (faded.segW / 10) * 1000) <= 2
           && lf.changed === 0 && lf.mismatched === 0,
         JSON.stringify({ copies: faded.copies.map((c) => c.slice(0, 40)), fading: faded.fading, fades: faded.fades, id0, fadedId, firstNew, startPx, before: at.before.offset, segW: faded.segW, widths: faded.widths, dur: faded.dur, lf }));
+      check('crawl (review finding 12): the swap under the fade comes only once the track has faded out: when the copies are replaced, the opacity transition the fade started has finished (one still pending or running, as in this headless browser that draws few frames, would leave the swap in sight)',
+        faded.swapState.length === 1 && faded.swapState[0] === 'finished',
+        JSON.stringify({ swapAfter: faded.swapAfter, swapState: faded.swapState }));
       // Unchanged content does nothing (decision 14), and a cap change applies at once
       // without touching the crawl.
       await zt(page, () => { window.__zt.mark(); return true; });
@@ -2152,7 +2452,7 @@ try {
           }
           return r;
         }, { payload, moveTo });
-        await page.waitForFunction((id) => window.__zt.id() !== id && !window.__zt.fading(), before.id, { timeout: 4000, polling: 50 }).catch(() => {});
+        await page.waitForFunction((id) => window.__zt.id() !== id && !window.__zt.fading(), before.id, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {});
         const after = await zt(page, () => ({ start: window.__zt.startOf(), fades: window.__zt.fades(), copies: window.__zt.copies() }));
         return { before, after, toWrap: before.w > 0 ? ((before.w - before.px) / SPEED) * 1000 : NaN };
       };
@@ -2250,7 +2550,7 @@ try {
       const d0 = await zt(page, () => window.__zt.dur());
       const fades0 = await zt(page, () => window.__zt.fades());
       await zt(page, (pl) => { window.__zt.send(pl.b); window.__zt.send(pl.c); return true; }, { b: crawlOf('HTwo', 1), c: crawlOf('HThree', 1) });
-      await sleep(800);
+      await page.waitForFunction((f) => window.__zt.fades() > f && !window.__zt.fading(), fades0, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // the fade's swap
       const one = await zt(page, () => ({ copies: window.__zt.copies(), fades: window.__zt.fades(), fading: window.__zt.fading() }));
       check('crawl (row 7.1): two payloads that arrive together far from the wrap take one fade, and its swap puts the newer one in every copy',
         d0 - 1000 > FADE_THRESHOLD_MS + 10000 && one.fades === fades0 + 1 && one.fading === false
@@ -2346,7 +2646,8 @@ try {
       await zt(page, () => window.__zt.seek(1000));
       const fades0 = await zt(page, () => window.__zt.fades());
       await zt(page, (pl) => { window.__zt.send(pl); return true; }, crawlOf('Placed', 2));
-      await sleep(2500);
+      await page.waitForFunction((f) => window.__zt.fades() > f && !window.__zt.fading(), fades0, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // the fade's swap
+      await sleep(2200); // and time for a fade that would follow it
       const r = await zt(page, () => ({ fades: window.__zt.fades(), fading: window.__zt.fading(), segW: window.__zt.segW(), widths: window.__zt.widths(), copies: window.__zt.copies() }));
       check('crawl: with a theme rule for .seg + .seg, a swap under the fade takes one fade, the loop ends at the first copy\'s width, and no fade follows it',
         r.fades === fades0 + 1 && r.fading === false && Math.abs(r.segW - r.widths[0]) <= 0.5 && r.copies.every((c) => c.includes('Placed Player')),
@@ -2368,12 +2669,15 @@ try {
       await zt(page, () => window.__zt.seek(1000));
       const n0 = (await zt(page, () => window.__zt.swapAfter())).length;
       await zt(page, (pl) => { window.__zt.send(pl); return true; }, crawlOf('LongFade', 2));
-      await sleep(2600); // 1 s out, then 1 s back in
-      const r = await zt(page, () => ({ swapAfter: window.__zt.swapAfter(), fading: window.__zt.fading(), copies: window.__zt.copies() }));
+      await page.waitForFunction((n) => window.__zt.swapAfter().length > n && !window.__zt.fading(), n0, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // 1 s out, then the swap
+      const r = await zt(page, () => ({ swapAfter: window.__zt.swapAfter(), swapState: window.__zt.swapState(), fading: window.__zt.fading(), copies: window.__zt.copies() }));
       const after = r.swapAfter.slice(n0);
-      check('crawl: with a theme\'s 1 s fade on .track, the swap under the fade waits until the track has faded out (1 s or more after the fade starts), and the new content is in every copy',
-        after.length === 1 && after[0] >= 1000 && after[0] < 2500 && r.fading === false && r.copies.every((c) => c.includes('LongFade Player')),
-        JSON.stringify({ after, fading: r.fading, copies: r.copies.map((c) => c.slice(0, 30)) }));
+      const state = r.swapState.slice(n0);
+      check('crawl: with a theme\'s 1 s fade on .track, the swap under the fade waits until the track has faded out (1 s or more after the fade starts, and no later than ticker.js\'s longest wait for it, with a second to spare), and the new content is in every copy',
+        after.length === 1 && after[0] >= 1000 && after[0] < 1000 + FADE_SWAP_LATE_MS + 1000 && r.fading === false && r.copies.every((c) => c.includes('LongFade Player')),
+        JSON.stringify({ after, FADE_SWAP_LATE_MS, fading: r.fading, copies: r.copies.map((c) => c.slice(0, 30)) }));
+      check('crawl (review finding 12): with a theme\'s 1 s fade on .track, when the copies are replaced the 1 s opacity transition the fade started has finished, not only its declared length gone by',
+        state.length === 1 && state[0] === 'finished', JSON.stringify({ after, state }));
       await closePage(p);
     }
 
@@ -2677,7 +2981,7 @@ try {
       const wide = await zt(page, () => ({ wrap: window.__zt.wrapW(), widths: window.__zt.widths(), ro: typeof window.ResizeObserver, fades: window.__zt.fades() }));
       await zt(page, (t) => window.__zt.seek(t), d - 1);
       const snap = (await zt(page, (t) => window.__zt.snapAt(t), d + 1)) || { type: null, view: [], copies: [], fading: null, othersOff: null };
-      await sleep(900);
+      await page.waitForFunction((f) => window.__zt.fades() > f && !window.__zt.fading(), fades0, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // the fade's swap
       const after = await zt(page, () => ({ fades: window.__zt.fades(), fading: window.__zt.fading(), copies: window.__zt.copies() }));
       check('crawl (decision 8): when the copy after the first is in view at the wrap (the strip widened on a page with no ResizeObserver, so nothing measured it again), held content does not go into it: at the wrap no copy and no item in view holds it and the fade starts, and the fade then puts it in every copy',
         wide.ro === 'undefined' && wide.widths[0] < wide.wrap && wide.fades === fades0 && held.fading === false && !held.copies.join('').includes(NEW)
@@ -2721,7 +3025,8 @@ try {
         // first built is read from the page's first record.
         const early = await zt(page, () => { const f = window.__zt.frames()[0]; return { segW: f ? f.w : null, d: f ? f.d : null, loaded: window.__fontAtFirstCrawl ?? null }; });
         await page.waitForFunction(() => Array.from(document.fonts).some((f) => f.family.includes('ZipperS7Late') && f.status === 'loaded'), null, { timeout: 6000 }).catch(() => {});
-        await sleep(900); // the re-measure, and the fade it takes
+        await page.waitForFunction(() => window.__zt.fades() >= 1 && !window.__zt.fading(), null, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // the re-measure, and the fade it takes
+        await sleep(550); // and time for a fade that would follow it
         const r = await zt(page, () => ({ segW: window.__zt.segW(), widths: window.__zt.widths(), dur: window.__zt.dur(), fading: window.__zt.fading(), fades: window.__zt.fades(), copies: window.__zt.copies(), covered: window.__zt.coveredAtEnd(), frames: window.__zt.frames() }));
         const lf = loopFrames(r.frames, 80);
         // The first crawl is built from the static line with no fade, so the font's
@@ -2779,7 +3084,8 @@ try {
         const p3 = await openPage('late-font place overlay page', { width: 1920, height: 72 }, overlayUrl(), { init: [crawlProbe, fontCss, pauseFirstLoop], setup });
         await p3.page.waitForSelector('.track .seg .item', { timeout: 8000 });
         await p3.page.waitForFunction(() => Array.from(document.fonts).some((f) => f.family.includes('ZipperS7Late') && f.status === 'loaded'), null, { timeout: 6000 }).catch(() => {});
-        await sleep(900); // the re-measure, and the fade it takes
+        await p3.page.waitForFunction(() => window.__zt.fades() >= 1 && !window.__zt.fading(), null, { timeout: SWAP_WAIT_MS, polling: 50 }).catch(() => {}); // the re-measure, and the fade it takes
+        await sleep(550); // and time for a fade that would follow it
         const r3 = await zt(p3.page, () => ({ pausedPx: window.__s7pausedPx ?? null, loaded: window.__fontAtFirstCrawl ?? null, first: window.__zt.frames()[0] || null, start: window.__zt.startOf(), fades: window.__zt.fades(), fading: window.__zt.fading(), segW: window.__zt.segW(), widths: window.__zt.widths() }));
         check('crawl (ZIP-19, the owner\'s ruling of 2026-11-26): a web font served late, with the first loop paused 120 px in, is re-measured under one fade that keeps the crawl\'s place: the new loop, with the new copy\'s width as its end, starts at 120 px',
           r3.loaded === false && !!r3.first && !!r3.start && r3.start.id !== r3.first.id && Math.abs(r3.segW - r3.first.w) > 1 && Math.abs(r3.segW - r3.widths[0]) <= 0.5

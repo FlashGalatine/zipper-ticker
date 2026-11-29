@@ -47,7 +47,27 @@ Requires Node ≥ 20, Streamer.bot ≥ 1.0.4 (tested on 1.0.4 and 1.0.7 as of
 Zipper 1.0.14; later releases were checked against a mock of Streamer.bot, and
 the actions in this version have been compiled only against a stand-in, not
 yet in Streamer.bot) with its **WebSocket Server** enabled
-on `:8080` (authentication OFF) and its **HTTP Server** on `:7474`.
+on `127.0.0.1:8080` (authentication OFF) and its **HTTP Server** on `:7474`.
+
+**Security posture.** Zipper does not use Streamer.bot's WebSocket
+authentication: the sidecar and the pages connect without it, which is why it
+must be off. Any program on this PC can then connect to that server and run
+Zipper's actions as the control page and the sidecar do: `Ticker Command` with
+a `command` and `value` of its own (the chat limit in step 1 covers only chat
+and a bare `rawInput`), so it can set the tournament URL, the end caps and the
+message, which the sidecar saves in `config.json`, or start and stop polling;
+`Ticker Push` with a strip of its own, which shows at once and which
+Streamer.bot keeps and replays to every overlay that connects; and
+`Ticker Announce` with any text. The `DoAction` request the pages and the
+sidecar send names the action to run, so such a program can run every other
+Streamer.bot action too, not only Zipper's. A page can do the same: Zipper's
+own overlay and control page do it from OBS (a browser source and a dock), and
+nothing in Zipper stops any other page running in OBS, or in a browser on this
+PC, from doing it too; whether Streamer.bot turns away a page from another
+site was not checked. The sidecar acts on every `ticker:command` broadcast,
+whoever sent it. Do not expose Streamer.bot's servers, the WebSocket Server
+and the HTTP Server, beyond `127.0.0.1` (an address on your network opens them
+to every machine there), and only add browser sources and docks you trust.
 
 First, get the code onto the machine that runs Streamer.bot — either
 
@@ -74,8 +94,13 @@ edit its `BUNDLE` path and add SB's application-started trigger to auto-launch
 the sidecar with Streamer.bot. It writes to Streamer.bot's log what it found:
 a sidecar already running (nothing started), a `BUNDLE` without
 `zipper-sidecar.mjs` in it, or, after the launch, whether the sidecar took its
-port within about 3 seconds (if not, run `npm install` there, or run
-`start-zipper.bat` once to see the error). An older paste keeps working;
+port within about 3 seconds. If it did not, read the last lines of `config.log`
+in that folder: a line with "guard port error" in it means a sidecar is running
+without its guard port, which the action cannot see, so each run of it starts
+one more. End that `node.exe` (see step 4), start the sidecar with
+`ZIPPER_GUARD_PORT` set to a free port, and set `GUARD_PORT` at the top of the
+action to the same port. With no such line, run `npm install` there, or run
+`start-zipper.bat` once to see the error. An older paste keeps working;
 re-pasting it is optional, and means entering `BUNDLE` again (`System.dll`
 stays on the References tab).
 
@@ -155,9 +180,13 @@ dials nothing, not even the usual 8080: fix the number and reload. The other
 says an older copy of `panel-core.js` is loaded, which OBS or the browser kept:
 reload the dock, and if that does not help, restart OBS. If `panel-core.js`
 did not load at all (the `zipper-shared` folder is not where the page looks
-for it), the dot is red and the page says so. Under the status line
-the page also says when an action is in Streamer.bot's Default queue (see
-step 1), and how many clicks were not sent when the connection dropped.
+for it), the dot is red and the page says so. An "Action missing" or
+"Streamer.bot refused" line about Ticker Push goes once a ticker update comes
+(the sidecar's next push, say): the page itself runs Ticker Push only when it
+connects. Under the status line the page also says when an action is in
+Streamer.bot's Default queue (see step 1; for Ticker Push it adds "(as of
+connect)": the page hears which queue Ticker Push is in only when it
+connects), and how many clicks were not sent when the connection dropped.
 
 Copy `config.example.json` → `config.json` for API keys (optional but
 recommended: `challongeApiKey`, `startggApiKey` — without them Zipper falls
@@ -173,9 +202,14 @@ The sidecar saves the control page's settings in `config.json` too. When it
 loads the file it pulls each number into range without a warning:
 `pollIntervalMs` 15000 to 3600000 (milliseconds), `maxItems` 1 to 100, `topN`
 0 to 100, `streamElements.pollSeconds` 5 to 3600, and each `milestones` step 0
-to 1000000. A missing number takes the default. It cuts `caps.text` to 120
+to 1000000. A missing number takes the default, and so does one set to null or
+to a string that is empty or only spaces, such as `""`. It cuts `caps.text` to 120
 characters and `message.text` to 1000. A `caps.logo` that is not allowed is
-dropped, and the control page shows a warning. `autoStart` is the sidecar's own
+dropped, and the control page shows a warning. A `tournamentUrl` longer than
+2048 characters is dropped the same way. A value that cannot be read as text
+or a number at all, such as `{"toString":1}`, counts as missing: a number
+takes its default, `caps.text` and `message.text` are empty, `tournamentUrl`
+is not set, and such a `caps.logo` is dropped with that warning. `autoStart` is the sidecar's own
 record of whether polling was on: when it is true and `tournamentUrl` is set,
 the sidecar starts polling at launch. Every save writes the polling state at
 that moment over it (Start, Stop, a stop once the event is over, or any other
@@ -195,7 +229,9 @@ action started runs hidden, with no window: end its `node.exe` in Task Manager
 header, choose Select columns and tick Command line: that column shows the one
 running `zipper-sidecar.mjs`), then run the action, or
 `start-zipper.bat`, again. Running the action while a sidecar is up starts
-nothing.
+nothing, as long as that sidecar holds its guard port: one that could not open
+it writes "guard port error" to `config.log`, runs on without it and is not
+seen, so each run of the action starts one more (see step 1).
 
 If `config.json` has a mistake in it (a trailing comma, a missing quote), is
 saved as UTF-16 (Windows PowerShell's `>` and plain `Out-File` do that), is
@@ -225,9 +261,18 @@ is. The control page's warning says where the key came from, such as
 `config.json` is not replaced by the environment's. Paste it again.
 
 The sidecar writes what it does to `config.log`, beside `config.json`; once that
-passes 1 MB it is moved to `config.old.log` and started again. The keys
+passes 1 MB it is moved to `config.old.log` and started again. If
+`config.old.log` cannot be replaced (a program that has it open, a log viewer
+say, may not allow that), `config.log` keeps only its newest 0.5 MB instead,
+and the log says once that `config.old.log` could not be replaced. The keys
 in `config.json` and in the two environment variables (8 characters or more)
-are replaced by a label there, such as `[start.gg key]`. The sidecar saves `config.json` by writing a
+are replaced by a label there, such as `[start.gg key]`. Each entry is one
+line: a line break, a tab or another control character in it (a line separator
+too) is written as a space. Streamer.bot's own log keeps more: `Ticker Command`
+writes there each command it relays (all but a `status` that does not come
+from chat) with its value as it was sent, so a key typed into the URL, the end
+caps or the message, on the control page or a Stream Deck, is in it whole.
+The sidecar saves `config.json` by writing a
 new file over it, so a hard or symbolic link to the old file, or permissions set on
 the file itself, are not kept. If the sidecar stops by itself after it has
 started, the reason is the last line there. A sidecar that cannot start at all
@@ -260,7 +305,8 @@ Challonge address with a language in it, such as
 `https://challonge.com/fr/blko42`, is not handled yet: it is read as the
 tournament `fr`. Paste it without the language part:
 `https://challonge.com/blko42`. An address pasted without `https://` gets it (the box then shows it that way), and
-a start.gg admin page's address works too. A start.gg tournament URL works when
+a start.gg admin page's address works too. An address longer than 2048
+characters is refused: the status line says so, and the URL set stays. A start.gg tournament URL works when
 the tournament has one event; when it has several, the status line says "paste
 a specific event URL" and names them: paste that event's own URL. **Set**
 with a new URL clears the old tournament's results from the strip at once (the
@@ -343,7 +389,12 @@ message is set on the control page, or from a Stream Deck with the
   your Subscription, Resubscription, Gift Subscription, Gift Bomb and Raid
   triggers — it composes the text from the trigger arguments ("UserName is
   raiding with 25 viewers!", "UserName just subscribed!", "Gifter gifted a sub
-  to Recipient!"), or pass an explicit `text` argument to customize. A gift
+  to Recipient!"). To give one trigger its own text, give it an action of its
+  own that sets `text` (and `kind`, or the kind stays `custom`) with Set
+  Argument and then runs `Ticker Announce`. A Set Argument inside
+  `Ticker Announce` itself runs on every run of it, so its text would replace
+  every trigger's, the control page's and the milestones' (the header of
+  `actions/ticker-announce.cs` has the steps). A gift
   bomb is announced once, by the Gift Bomb trigger ("Gifter gifted 5 subs!");
   the Gift Subscription runs that belong to it announce nothing, so add both
   triggers. Add the two gift triggers only after the `Ticker Announce` from
@@ -376,7 +427,14 @@ message is set on the control page, or from a Stream Deck with the
   metric is set up only records where its counter stands; after that, each
   check announces the highest new step the counter has reached (one
   announcement per metric per check, so a jump past several steps announces
-  only the top one). Announced steps are kept in `config.json`, so a restart
+  only the top one). The step is kept beside each metric's count, and the
+  first check after you change a step only records again, so a lowered step
+  does not announce a milestone that counts only because of the change. A
+  metric switched off (0) and back on with the same step catches up instead:
+  its first check announces the highest step it reached meanwhile, as after
+  any time the sidecar was not running. A `config.json` from an older version
+  has no steps kept; its first check behaves as before and keeps them.
+  Announced steps are kept in `config.json`, so a restart
   does not repeat them. While saving the file has stopped or fails (the control
   page then shows a config warning), they are not saved, and a restart can
   repeat one. Edit the file with the sidecar stopped, or restart it
@@ -402,6 +460,12 @@ message is set on the control page, or from a Stream Deck with the
 
 ¹ The keyless start.gg proxy may reject the sets query; if it 400s, add an API
 key (start.gg → developer settings).
+
+Zipper follows a site's redirect only on that site: only for a plain read (not
+start.gg's queries), only to an `https://` address on the same host or another
+host of the same platform (such as `www.challonge.com` from `challonge.com`),
+and at most 5 times. Any other redirect fails the poll, and the status line
+names the two hosts.
 
 start.gg's sets are read newest first, 50 at a time, and the reading stops once
 it holds enough finished sets for the strip (**Max ticker items**); with **Top N**
@@ -434,7 +498,10 @@ still running connects to it. Run it on side ports instead:
 `set SB_HTTP_PORT=7476&& set SB_WS_PORT=8082&& npm start` (PowerShell:
 `$env:SB_HTTP_PORT=7476; $env:SB_WS_PORT=8082; npm start`), then open
 http://127.0.0.1:7476/. Its links carry `?sbport=`, and it shows the sidecar
-command for that port. `npm run verify`, `npm run verify:render` and
+command for that port. A sidecar given an address it cannot use (an
+`SB_WS_PORT` out of range, say, or an `SB_WS_URL` with a `#` part) says so
+once in `config.log` ("Streamer.bot's address … cannot be used (…): check
+SB_WS_URL and SB_WS_PORT") and tries again every 3 seconds. `npm run verify`, `npm run verify:render` and
 `npm run shots` start their own mock on those same ports, and stop at once
 (testing nothing, or taking no screenshot) when anything answers there, so stop
 such a mock before running them.

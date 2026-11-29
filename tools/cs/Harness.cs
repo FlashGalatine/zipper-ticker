@@ -11,6 +11,8 @@
 //   #throwset=<key>               make writing that global throw (empty = off)
 //   #throwarg=<name>              make reading that argument throw (empty = off)
 //   #throwbc=<1|empty>            make every broadcast throw (empty = off)
+//   #strictstrings=<1|empty>      make TryGetArg<string> of a value that is not a string give
+//                                 nothing (CphStub.StrictStringReads; empty = off)
 //   #throwtext64=<b64>            the message the throw hooks use
 //   (no args)                     one Execute() with no arguments
 //   #run64 <k>=<b64>[TAB<k>=<b64>…]   one Execute() with those arguments: strings, or, with
@@ -52,6 +54,7 @@ public static class Harness
             if (line.StartsWith("#throwset=")) { string k = line.Substring(10); cph.ThrowOnSetKey = k.Length == 0 ? null : k; continue; }
             if (line.StartsWith("#throwarg=")) { string k = line.Substring(10); cph.ThrowOnArg = k.Length == 0 ? null : k; continue; }
             if (line.StartsWith("#throwbc=")) { cph.ThrowOnBroadcast = line.Substring(9).Length > 0; continue; }
+            if (line.StartsWith("#strictstrings=")) { cph.StrictStringReads = line.Substring(15).Length > 0; continue; }
             if (line.StartsWith("#throwtext64=")) { cph.ThrowText = From64(line.Substring(13)); continue; }
             bool run64 = line.StartsWith("#run64 ");
             if (line.StartsWith("#") && !run64) continue;

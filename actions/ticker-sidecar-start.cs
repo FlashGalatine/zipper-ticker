@@ -10,15 +10,20 @@
 //      zipper-sidecar.mjs). Run `npm install` there once first (start-zipper.bat does
 //      it for you): the sidecar needs its `ws` package.
 //   2. Streamer.bot -> Actions -> add an action named "Ticker Sidecar Start";
-//      sub-action Core -> C# -> Execute C# Code; paste everything below.
-//   3. THE REFERENCES STEP (required): compiling as-is fails, first with
+//      sub-action Core -> C# -> Execute C# Code; paste everything below. Leave it in
+//      the Default queue, not the blocking queue of setup step 1 (README): after a
+//      launch it waits up to LAUNCH_WAIT_MS for the sidecar, and in that queue the runs
+//      of Ticker Command, Ticker Push and Ticker Announce would wait behind it.
+//   3. THE REFERENCES STEP (required): compiling as-is fails. With the .NET Framework
+//      compiler (the csc.exe that npm run verify:cs uses) the first error is
 //        CS0234 The type or namespace name 'Net' does not exist in the namespace 'System'
 //      on the `using System.Net.Sockets;` line (errors that name ProcessStartInfo,
-//      Process, Stopwatch or TcpClient may follow it), because Streamer.bot 1.0.4 does not
-//      reference System.dll by default. Fix: in
-//      the C# editor open the References tab (next to the Compiling Log) and add
-//      System.dll (browse to C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll
-//      if it wants a full path). Then Compile -> green.
+//      Process, Stopwatch or TcpClient may follow it); which error Streamer.bot's own
+//      compiler gives first was not checked. The cause: Streamer.bot 1.0.4 does not
+//      reference System.dll by default. Fix: in the C# editor open the References
+//      tab (next to the Compiling Log) and add System.dll (browse to
+//      C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.dll if it wants a full
+//      path). Then Compile -> green.
 //   4. Optional: in the action's Triggers box search "start" and add your SB
 //      version's application-started trigger — SB then launches the sidecar on
 //      every start. No trigger? Run the action manually once per session.
@@ -34,16 +39,21 @@
 //     timed by the clock (a probe of a port nothing holds takes 0.3 s on Windows). An
 //     answer means only that the sidecar started and holds its guard port, not that it
 //     loaded config.json or reached Streamer.bot (the control page's status line says
-//     that). No answer: a warning; the sidecar may still be starting, or run
-//     start-zipper.bat once to see the error (often a missing `npm install`).
+//     that). No answer: a warning; the sidecar may still be starting, or it is running
+//     without its guard port (config.log then has a "guard port error" line; the warning
+//     says what to do), or run start-zipper.bat once to see the error (often a missing
+//     `npm install`).
 //
 // UseShellExecute = true is LOAD-BEARING: launching via the shell does NOT pass
 // SB's open listening sockets (WS :8080 / HTTP :7474) to the node child. With
 // false, an orphaned sidecar after an unclean SB exit keeps those ports bound
 // and SB cannot restart its servers until the child is killed.
 //
-// Running it twice is harmless: it checks the guard port first, and the sidecar itself
-// binds that single-instance guard port (:7496), so a second instance logs and exits.
+// Running it twice is harmless while the sidecar holds its single-instance guard port
+// (:7496): this action checks that port first, and a second sidecar logs and exits. A
+// sidecar that could not open the port (it writes "guard port error" to config.log and
+// runs on without it) answers no probe, so each run starts one more (the warning after a
+// launch says what to do).
 // Requires node.exe on PATH (Node >= 20).
 
 using System;
@@ -94,7 +104,9 @@ public class CPHInline
             // The warning names the wait it was given (LAUNCH_WAIT_MS), which the loop above has
             // just run out, not the time measured: the last probe can take it a little past.
             if (up) CPH.LogInfo("[Ticker Sidecar Start] launched node zipper-sidecar.mjs in " + BUNDLE + ": it started and holds its guard port " + GUARD_PORT + ". That does not show that it loaded its config or reached Streamer.bot: the control page's status line does.");
-            else CPH.LogWarn("[Ticker Sidecar Start] node was launched in " + BUNDLE + " but nothing answers on port " + GUARD_PORT + " after about " + (LAUNCH_WAIT_MS + 500) / 1000 + " seconds. It may still be starting. If it never answers, run npm install in that folder if you have not, or run start-zipper.bat once to see the error.");
+            // A sidecar that could not open its guard port runs on without it and says so in
+            // config.log ("guard port error"); no probe can see it, so the warning names that line.
+            else CPH.LogWarn("[Ticker Sidecar Start] node was launched in " + BUNDLE + " but nothing answers on port " + GUARD_PORT + " after about " + (LAUNCH_WAIT_MS + 500) / 1000 + " seconds. It may still be starting. If it never answers, read the last lines of config.log in that folder. A line with \"guard port error\" in it means a sidecar is running without its guard port, which this action cannot see, so each run starts one more: end that node.exe in Task Manager, start the sidecar with ZIPPER_GUARD_PORT set to a free port, and set GUARD_PORT at the top of this action to the same port. With no such line, run npm install in that folder if you have not, or run start-zipper.bat once to see the error.");
             return up;
         }
         catch (Exception ex)

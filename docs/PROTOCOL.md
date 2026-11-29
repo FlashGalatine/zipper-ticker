@@ -199,7 +199,17 @@ of each one, and the control page ignores it.
   answer over 16 MB. The message names the site's host and the limit, never the
   address. A request that could not be made at all reads `<host>: the request
   failed`, with the system's code when there is one (for example `ECONNREFUSED`
-  or `ENOTFOUND`), never the address or a header's value. A URL that no
+  or `ENOTFOUND`), never the address or a header's value. An answer start.gg
+  gives with a success status that is not JSON (a page served in its place, an
+  empty body) reads `start.gg: the answer was not JSON` (`start.gg API: …`
+  with a key), and JSON that is not an object or an array (such as `null`)
+  reads `…: the answer was not the expected shape`. A site that answers
+  with a redirect is followed only for a `GET`, only to an `https:` address on
+  the same site (the host first asked, or another host in its platform's own
+  domain: `challonge.com`, `start.gg`, `matcherino.com` or
+  `streamelements.com`), and at most 5 times; any other redirect fails the
+  request with `<host> sent the request on to <host>; Zipper follows a redirect only for a GET, only to https on the same site, and at most 5 times`,
+  which names the two hosts, never the address. A URL that no
   platform recognises (an address on another site, or text that is neither an
   address nor a Challonge slug, such as a bare number) fails every poll with
   `Unrecognized tournament URL: <the URL>`, which does quote it, as `url` shows
@@ -295,6 +305,8 @@ of each one, and the control page ignores it.
     (environment variable)`. A key must be printable ASCII.
   - `config.json: the saved logo was dropped (…)`, for a saved logo that breaks
     the rule under `setCapsLogo` below.
+  - `config.json: the saved tournament URL was dropped (it is longer than 2048 characters)`,
+    for a saved `tournamentUrl` longer than `setUrl` takes.
   - `config.json was edited while the sidecar was running, so the sidecar no
     longer saves it; …`: the sidecar reads `config.json` only when it starts, and
     leaves a hand edit made while it runs as it is (a file deleted meanwhile
@@ -346,7 +358,9 @@ it is replaced as typed and as a URL encodes it. The sidecar keeps what was
 typed, and so does `config.json`. The commands themselves are not changed:
 Streamer.bot broadcasts each `ticker:command` to every client of the bus as it
 was sent, so a key typed into the caps, the message or the URL still crosses
-the bus once, in that command. A caps text cut at 120 characters, a logo cut
+the bus once, in that command. Streamer.bot's own log keeps it too: `Ticker
+Command` logs each command it relays, except a `status` or `__status` that
+does not come from chat, with its value as it was sent. A caps text cut at 120 characters, a logo cut
 at 500, or a message cut at 1000, can keep the first 1 to 7 characters of a
 key the cut fell inside. The control page fills its boxes from the status, so they show
 the label, and applying them again (the message's checkbox too) saves the
@@ -485,10 +499,15 @@ The status carries an `auto` block describing the auto-scheduler (see
   `Ticker Push` missing, or no answer within 5 s) is made good when the sidecar
   next connects to Streamer.bot: it pushes the payload it holds again. While
   the connection stays open (an action added in Streamer.bot does not reconnect
-  it), it is pushed again 30 s later, and on the next `status` command, which
-  the control page sends every 10 s; until a push is queued, that repeats
-  (every 30 s, and on each `status`), and "Ticker Push not found" is still
-  logged only once. An answer that comes late, inside the 5 s, counts: the push
+  it), it is pushed again 30 s after that outcome, and on the next `status`
+  command, which the control page sends every 10 s; until a push is queued,
+  that repeats (on each `status`, and 30 s after each outcome that leaves it
+  owed, unless the 30 s from an earlier one are still running), and "Ticker
+  Push not found" is still logged only once. A push is never sent again on top
+  of one still on its way: a `status`, or the 30 s, that comes while the newest
+  push still waits for its outcome (up to 5 s) sends nothing, since that push
+  carries the whole payload; if it too ends any way but queued, the push stays
+  owed. An answer that comes late, inside the 5 s, counts: the push
   got through (see [The sidecar's sends](#the-sidecars-sends)). One that comes
   after the 5 s does not: that push stays timed out, so with a Streamer.bot that
   takes longer than 5 s to answer, each repeat is timed out too and the repeats
@@ -564,14 +583,28 @@ re-broadcasts
 which the sidecar consumes. Command names match without regard to case
 (`pollnow` is `pollNow`, as a `Ticker Command` pasted before the chat list
 relays a dedicated chat command); values are passed as they are. An unknown
-name is ignored and reported in the status's `commandNotice`.
+name is ignored and reported in the status's `commandNotice`. A
+`ticker:command` whose `command` or `value` cannot be read as text (an object
+whose own `toString` is not a function, such as `{"toString":1}`, which only a
+crafted broadcast carries) is ignored, with no status, and the sidecar logs
+`a ticker:command was ignored: its command or value cannot be read as text`.
+`Ticker Command` reads `value` as an object and turns it into text itself, with
+the invariant culture, as `Ticker Announce` reads its arguments, but without
+the trim `Ticker Announce` applies to them: a Boolean is relayed as `True` or
+`False` and an Int32 as its digits, whatever Streamer.bot's `TryGetArg` gives
+when asked for a string. A
+`Ticker Command` pasted from 1.0.34 or before reads it as a string, so it
+depends on that (see the note under **SB Twitch triggers** below).
 
 **From chat** (a chat command trigger, which sets `commandId`, or a bare
 `rawInput` with no `command` argument), a `Ticker Command` pasted from 1.0.32
 on relays only `start`, `stop`, `pollNow`, `status` and `setTopN`, matched
 without regard to case and relayed as written here (`!ticker settopn 4` is
-relayed as `setTopN`, with the value `4`). Any other command, `__status`
-included, is refused: one warning in Streamer.bot's log, and nothing is
+relayed as `setTopN`, with the value `4`). After `!ticker`, and in a bare
+`rawInput`, the command is the first word of `rawInput`, which ends at the
+first space of any kind (a no-break or an ideographic space ends it as a plain
+one does), and the rest, trimmed, is the value. A command not on the list,
+`__status` included, is refused: one warning in Streamer.bot's log, and nothing is
 relayed or broadcast. An explicit `command` and `value` (the control page, a
 Stream Deck, the sidecar's own `__status`) is relayed whatever it is. Only the
 action applies this limit: the broadcast does not say where a command came
@@ -581,9 +614,9 @@ re-pasted. Commands:
 
 | command       | value                          | effect |
 |---------------|--------------------------------|--------|
-| `setUrl`      | tournament URL (empty = none)  | an address with no scheme is given `https://` first (`challonge.com/blko42` is set, saved and shown as `https://challonge.com/blko42`; a bare word such as `blko42` and a `stub:` URL are left as they are), and the rest of this row applies to that. Switch tournaments: a blank payload (no results; caps and message kept) is pushed at once, and the new URL's first good poll is pushed (see [What the sidecar pushes](#what-the-sidecar-pushes)). A poll of the old URL still running is stopped and its result thrown away; while polling, the new URL is polled once the gap allows (see [When the sidecar polls](#when-the-sidecar-polls)). An empty value clears the URL, pushes the blank and **stops polling**. The URL already set (after trimming) changes nothing on the strip; while polling it asks for a poll, as `pollNow` does. A refused `stub:` URL (see [Test hook](#test-hook)) keeps the old URL, saves nothing, pushes nothing and says why in `commandNotice` |
+| `setUrl`      | tournament URL (empty = none)  | an address with no scheme is given `https://` first (`challonge.com/blko42` is set, saved and shown as `https://challonge.com/blko42`; a bare word such as `blko42` and a `stub:` URL are left as they are), and the rest of this row applies to that. Switch tournaments: a blank payload (no results; caps and message kept) is pushed at once, and the new URL's first good poll is pushed (see [What the sidecar pushes](#what-the-sidecar-pushes)). A poll of the old URL still running is stopped and its result thrown away; while polling, the new URL is polled once the gap allows (see [When the sidecar polls](#when-the-sidecar-polls)). An empty value clears the URL, pushes the blank and **stops polling**. The URL already set (after trimming) changes nothing on the strip; while polling it asks for a poll, as `pollNow` does. A refused `stub:` URL (see [Test hook](#test-hook)) keeps the old URL, saves nothing, pushes nothing and says why in `commandNotice`. A value longer than 2048 characters (once trimmed and given `https://`) is refused the same way: `commandNotice` says `Tournament URL not changed: it is longer than 2048 characters`, never quoting it. A saved `tournamentUrl` that long is dropped when `config.json` loads, and `configWarning` says so |
 | `start`       | —                              | start polling: asks for a poll (also when polling is already on, or after auto start/stop stopped it), run as soon as the 15 s gap after the last poll and any Retry-After allow, or after the poll under way (see [When the sidecar polls](#when-the-sidecar-polls)). Refused with "No tournament URL set" in `commandNotice` when no URL is set. Saved, so a sidecar restarted with a URL set starts polling again |
-| `stop`        | —                              | stop polling: the next poll (and a `pollNow` or `start` held for after a poll under way) and any auto start/stop wait are cancelled; a poll already under way is not stopped: it runs to its end, and its result is still pushed when it changed the strip. Saved, so a restart does not poll (unless saving has stopped: see `configWarning`) |
+| `stop`        | —                              | stop polling: the next poll (and a `pollNow` or `start` held for after a poll under way) and any auto start/stop wait are cancelled; a poll already under way is not stopped: it runs to its end, and its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`). Saved, so a restart does not poll (unless saving has stopped: see `configWarning`) |
 | `pollNow`     | —                              | a fresh poll as soon as the 15 s gap after the last poll and any Retry-After allow (starts polling if stopped); the status answers at once, with `nextPollAt` (`null` while a poll is under way: the new poll then runs after it) |
 | `setInterval` | milliseconds, 15000–3600000 (rounded; a value outside that range is clamped to the nearer end, an empty value sets 15000, and text that is not a number, such as `abc`, keeps the interval) | poll cadence (single-field; for Stream Deck; `setOptions` is the batched form). It is saved, and while polling the next regular poll is re-timed from the end of the last one with the new interval, under the same rules as any regular poll: after an error the wait is still the backoff (doubled per failure in a row), now counted in the new interval, so a lower interval also shortens a backoff under way; the 15 s gap and a Retry-After are never cut short. A poll a command asked for (`pollNow`, `start`, `setUrl`, or an option change that needs a fetch) or one under way stands; the new interval applies after it |
 | `setCaps`     | JSON `{text,logo}`             | **batched** — sets both end caps in one command (the control page uses this), pushed at once, polling or not (just after a restart with a URL set, after one fetch). The text is cut to 120 characters and the logo is trimmed and cut to 500 before it is checked, as in `setCapsText` / `setCapsLogo`. A logo `setCapsLogo` would refuse is refused here too: the old logo stays, the text still applies, and `commandNotice` says why |
@@ -596,7 +629,7 @@ re-pasted. Commands:
 | `setMaxItems` | 1–100                          | ticker item cap (single-field; for Stream Deck); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when that result was cut short (`cutShort`) and the new cap is higher than the one it was fetched with (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setTopN`     | 0–100 (0 = off)                | only show matches involving the top-N placed participants (single-field; for Stream Deck and chat; needs platform standings — start.gg always; Challonge via `final_rank` on the keyed API for your own tournaments, or derived from elimination order on finished brackets when scraping; also trims the standings crawl to N); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when it is switched on while that result was cut short (`cutShort`) and fetched with `topN` 0, or raised above the standings that result asked for (start.gg's `standingsAsked`, see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setAutoSchedule` | `on` or `off`, read as for `setMessageEnabled` (default on) | auto start/stop: a poll that returns `completed` pushes the final payload then **stops polling**; one that returns `upcoming` **waits for the platform's start time**, checking again at least every 15 min (or every poll interval, if that is longer) so a bracket that starts early is picked up (every 5 min without a start time, or with one already past, or every poll interval if that is longer), and resumes normal polling when the event goes live. `start`/`pollNow` get a poll even during that sleep or after that stop, but it still waits for the 15 s gap after the last poll and for a site's Retry-After (see [When the sidecar polls](#when-the-sidecar-polls)). |
-| `status`      | —                              | request a status re-broadcast; a push still owed is pushed first (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
+| `status`      | —                              | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 
 Whether polling is on is saved in `config.json` (`autoStart`) by `start`,
 `stop`, a `pollNow` that starts polling, an auto-stop on a completed event, and
@@ -684,12 +717,21 @@ again. Ephemeral — never persisted, so reconnecting overlays don't replay them
     fires once per recipient during one and in what order (the skip does not
     depend on the order), and what `user` holds for an anonymous gift. Not
     checked anywhere: what Streamer.bot's own `TryGetArg` gives for a Boolean
-    or an Int32 asked for as a string. The action reads each as an object and
-    turns it into text itself so as not to depend on that, but no suite can
-    show the difference: verify:cs's stand-in for `CPH` gives `True` for a
-    Boolean either way, so a plain string read would pass every check too.
-    Only the gift-sub and gift-bomb pass in Streamer.bot shows that the
-    action reads them. Pass explicit `text` (Set Argument) to customize.
+    or an Int32 asked for as a string. The action reads each of its arguments,
+    and `Ticker Command` its `value`, as an object and turns it into text
+    itself so as not to depend on that. verify:cs runs every row of its table
+    that passes a Boolean or an Int32 twice: once with its stand-in for `CPH`
+    converting it as `Convert.ChangeType` does (`True` for a Boolean), and once
+    with a string read of it giving nothing, so a plain string read put back
+    in either action fails a check there. What Streamer.bot does is still not
+    known: only the gift-sub and gift-bomb pass in Streamer.bot shows that the
+    action reads them, and no Stream Deck or Set Argument run of `Ticker
+    Command` with a typed `value` was made. To give one trigger its own text, give it an action of
+    its own that sets `text` (and `kind`, or the kind stays `custom`) with Set
+    Argument and then runs `Ticker Announce`; not a Set Argument inside
+    `Ticker Announce` itself, which runs on every run of it and would replace
+    every trigger's text, the control page's and the milestones'. The action's
+    header has the steps.
   - **Control page**: the Announcement box DoActions it directly.
   - **Sidecar milestones**: when a StreamElements session counter crosses a
     configured step (see below), the sidecar fires it with kind `milestone`, a
@@ -749,6 +791,15 @@ probe, every 10 s while it is open). The control page shows `configured` as
   `subscriber-count` when that is missing. The key each value came from is saved
   (`milestoneKeys`), and a reading from the other key is recorded silently, as a
   first sighting, not taken as a rise or a drop.
+- **A changed step** starts again with a silent record: the step each
+  threshold was reached under is saved beside it (`milestoneSteps`), and the
+  first reading after a restart with another step is recorded silently, as a
+  first sighting, so a lowered step never announces a milestone that counts
+  only because of the change. A metric switched off (`0`) keeps its saved
+  threshold and step, so one switched back on with the same step catches up:
+  its first reading announces the highest step reached meanwhile, as after any
+  time the sidecar was not running. A `config.json` saved before the steps were
+  kept has none: its first reading is taken as before, and saves them.
 - **Polls never overlap**: each is timed from the end of the last, and two
   milestones crossed in one poll are announced one after the other.
 
@@ -779,9 +830,13 @@ code after it in brackets when the message does not already name it, and adds
 that Streamer.bot's log has the details: "A Zipper action failed in
 Streamer.bot: Ticker Push threw an exception. See Streamer.bot's log." or
 "…: tickerPayload is not a JSON object (bad-payload). See Streamer.bot's log."
-The line stays until the next `ticker:command` or `ticker:announce`
-broadcast, a status, or a reconnect; a code it does not know is shown the
-same way. The page does not read which action sent it, so it stops waiting for
+The line stays until the echo of a command the page sent itself (a click, or
+the `status` it sends on its own), the next `ticker:announce` broadcast, or a
+reconnect. A status does not end it: the sidecar sends one straight after most
+pushes of its own, which would take a failed push's line away at once. Nor
+does a command another sender ran through `Ticker Command`, unless the page
+sent the same command and value and has not had its echo yet: it tells an echo
+by those two alone. A code it does not know is shown the same way. The page does not read which action sent it, so it stops waiting for
 the echo of every request still waiting for one: a click, or the `status` the
 page sends on its own, that Streamer.bot answered ok or did not answer within
 800 ms. It does not then say they "did not answer". A request still inside its

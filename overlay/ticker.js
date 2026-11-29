@@ -72,6 +72,11 @@
   // A transition starts on the next frame, not when its class is set: the swap waits this
   // much longer than the fade out, so the track is out of sight when it comes.
   const FADE_START_SLACK_MS = 50;
+  // A source that draws few frames (or stalls) can start the fade late, so the track is
+  // still in sight when that wait is over. The swap then waits for the fade to end, up to
+  // this much longer (review finding 12): at one frame a second that can take two seconds.
+  // One that draws no frames at all, a hidden source say, shows nothing either way.
+  const FADE_WAIT_MAX_MS = 5000;
   // A logo that did not load is asked for again, at the same address, by an update that
   // comes at least this long after the failure. The cap stays hidden until it loads.
   const LOGO_RETRY_MS = 60000;
@@ -157,6 +162,7 @@
   let rebuildAtEnd = false; // copies were added for a wider middle: shown is built again at the loop's end
   let fading = false;
   let fadeTimer = null;
+  let fadeGen = 0; // counts the fades and their ends, so an ended fade's late wait does nothing
 
   const copies = () => Array.from(track.children).filter((el) => el.classList.contains('seg'));
   const announcingNow = () => !!zipper && zipper.classList.contains('announcing');
@@ -285,6 +291,7 @@
   function clearFade() {
     if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
     fading = false;
+    fadeGen++;
     track.classList.remove('swap-fade');
   }
 
@@ -312,12 +319,24 @@
     if (fading) return; // the swap at the end of this fade takes the newest content
     fading = true;
     track.classList.add('swap-fade');
-    // The swap waits until the track has faded out, however long the theme's transition is.
-    fadeTimer = setTimeout(() => {
-      fadeTimer = null;
+    const gen = ++fadeGen;
+    const swap = () => {
+      if (gen !== fadeGen) return; // this fade has ended (a swap, the static line, the announcement)
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
       const c = held || entering || shown;
       if (c) showNow(c, loopOffset()); // the offset read now, with the track out of sight
       else clearFade();
+    };
+    // The swap waits until the track has faded out, however long the theme's transition is:
+    // its length, and then, if the opacity transition has not finished by that time, its
+    // end, up to FADE_WAIT_MAX_MS more (a transition cut off ends it too).
+    fadeTimer = setTimeout(() => {
+      fadeTimer = null;
+      const tr = typeof track.getAnimations === 'function'
+        ? track.getAnimations().find((a) => a.transitionProperty === 'opacity' && a.playState !== 'finished') : null;
+      if (!tr || !tr.finished) { swap(); return; }
+      fadeTimer = setTimeout(swap, FADE_WAIT_MAX_MS);
+      tr.finished.then(swap, swap);
     }, fadeOutMs() + FADE_START_SLACK_MS);
   }
 

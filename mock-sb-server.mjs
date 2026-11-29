@@ -464,6 +464,17 @@ function tryGetArg(args, key) {
   const v = args[key];
   return v == null ? null : String(v);
 }
+// An argument read as an object and turned into text with
+// Convert.ToString(v, CultureInfo.InvariantCulture), as Ticker Command reads its value
+// (review of Sprint 12, finding 17): no value when it is absent or null; a Boolean as
+// True or False; a number (the table's Int32) or a string as its text.
+function tryGetArgText(args, key) {
+  if (!Object.prototype.hasOwnProperty.call(args, key)) return null;
+  const v = args[key];
+  if (v == null) return null;
+  if (typeof v === 'boolean') return v ? 'True' : 'False';
+  return String(v);
+}
 
 // C#'s Char.IsWhiteSpace, which String.Trim() and string.IsNullOrWhiteSpace use: the
 // Unicode space separators, U+2028, U+2029, tab to carriage return, and U+0085. Unlike
@@ -477,6 +488,11 @@ function csTrim(s) {
 }
 function isNullOrWhiteSpace(s) {
   return s == null || csTrim(s).length === 0;
+}
+// FirstSpace in ticker-command.cs: where the first word of rawInput ends, at the first
+// character Char.IsWhiteSpace takes (a no-break or an ideographic space too), or -1.
+function firstSpace(s) {
+  return s.search(CS_SPACE);
 }
 // string.StartsWith("{") / EndsWith("}") in the C# compare by culture, which passes over
 // a byte-order mark (U+FEFF) at that end (measured with verify:cs). Other characters such
@@ -578,7 +594,7 @@ function runTickerCommand(args) {
     // ToLowerInvariant(); the table compares the two on ASCII letters only.
     const chatCmd = csTrim(c ?? '').replace(/^!+/, '').toLowerCase();
     if (chatCmd === 'ticker') {
-      const sp = raw.indexOf(' ');
+      const sp = firstSpace(raw);
       command = sp < 0 ? raw : raw.substring(0, sp);
       value = sp < 0 ? '' : csTrim(raw.substring(sp + 1));
     } else {
@@ -588,15 +604,16 @@ function runTickerCommand(args) {
   } else {
     const c = tryGetArg(args, 'command');
     if (c !== null && !isNullOrWhiteSpace(c)) {
-      // Control page / Stream Deck: explicit { command, value } args.
+      // Control page / Stream Deck: explicit { command, value } args. The value is read as
+      // an object and turned into text, not trimmed.
       command = csTrim(c);
-      const v = tryGetArg(args, 'value');
+      const v = tryGetArgText(args, 'value');
       if (v !== null) value = v;
     } else if (raw.length > 0) {
       // Bare rawInput (a trigger, or a Set Argument setup, that carries only rawInput):
       // limited to the chat list below, as chat is.
       bareInput = true;
-      const sp = raw.indexOf(' ');
+      const sp = firstSpace(raw);
       command = sp < 0 ? raw : raw.substring(0, sp);
       value = sp < 0 ? '' : csTrim(raw.substring(sp + 1));
     }

@@ -16,9 +16,11 @@
 // the mock's copy of the actions. Ticker Sidecar Start itself is compiled and never run:
 // its port probe would reach the guard port of a sidecar running on this machine. A copy
 // of it is run instead, with BUNDLE and GUARD_PORT read from tools/cs/LauncherHarness.cs:
-// ports the system hands out and folders in tools/cs/build holding a stand-in
-// zipper-sidecar.mjs, which node runs (hidden, as the action launches it) and which ends
-// by itself. The rest of what it says is read from its text.
+// ports the system hands out and folders in tools/cs/build (each name with a space in
+// it) holding a stand-in zipper-sidecar.mjs, which node runs (hidden, as the action
+// launches it) and which ends by itself. The rest of what it says is read from its text.
+// A few sentences of the four headers are held against the code, the README and the
+// pages they speak of ([1c]).
 // None of this replaces compiling the actions in Streamer.bot, whose own compiler and
 // reference set have the final say.
 //
@@ -140,6 +142,20 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
   const after = code.slice(code.indexOf('Process.Start'));
   check('ticker-sidecar-start.cs: after the launch it probes the port again (CPH.Wait); with no answer it warns and names npm install and start-zipper.bat',
     /CPH\.Wait\(/.test(after) && /PortOpen\(GUARD_PORT\)/.test(after) && /LogWarn\([^;]*npm install[^;]*start-zipper\.bat/.test(after), after.slice(0, 900));
+  // Review of Sprint 12, finding 19 (the owner's ruling: keep running, fix the words): a
+  // sidecar that could not open its guard port runs on without it and logs "guard port error"
+  // in config.log, so the probe never sees it. The warning names that line, before the npm
+  // install advice, and the fix: ZIPPER_GUARD_PORT and GUARD_PORT, as the sidecar's own line
+  // for a port in use does.
+  {
+    const warn = lit(/LogWarn\([^;]*nothing answers on port[^;]*;/);
+    const at = (s) => warn.indexOf(s);
+    check('ticker-sidecar-start.cs: finding 19 (Sprint 12 review): the warning when nothing answers names config.log and a "guard port error" line in it (a sidecar running without its guard port, which the action cannot see, so each run starts one more), says to end that node.exe and to set ZIPPER_GUARD_PORT and GUARD_PORT, and gives the npm install advice for no such line',
+      at('config.log') > 0 && at('\\"guard port error') > at('config.log') && /cannot see/.test(warn) && /each run starts one more/.test(warn)
+        && at('node.exe') > 0 && at('ZIPPER_GUARD_PORT') > at('\\"guard port error') && /set GUARD_PORT at the top of this action to the same port/.test(warn)
+        && at('With no such line') > at('ZIPPER_GUARD_PORT') && at('npm install') > at('With no such line'),
+      warn);
+  }
   check('ticker-sidecar-start.cs: the line after a launch that answers says only that the sidecar started and holds its guard port, not that it loaded its config or reached Streamer.bot',
     /LogInfo\([^;]*guard port[^;]*not[^;]*config[^;]*Streamer\.bot/.test(after), after.slice(0, 900));
   // The order of the three steps (review of Sprint 9): the probe for a running sidecar, then
@@ -201,9 +217,12 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
   // A folder for one case. With a stand-in sidecar it writes started.txt when node runs it;
   // given a port, it takes that port after 400 ms, as the sidecar takes its guard port, and
   // ends once something has connected. Either way it ends by itself (in 4 s at most), and
-  // writes ended.txt as it does.
+  // writes ended.txt as it does. Its name has spaces and parentheses, as a folder under
+  // "C:\Program Files (x86)" has, so every case hands the action a BUNDLE with a space in
+  // it (review of Sprint 12, finding 20): a launch that put the folder into node's command
+  // line unquoted would end node before the stand-in runs, and (c) and (d) would fail.
   const bundle = (name, { script = false, bindPort = 0 } = {}) => {
-    const dir = join(BUILD, `launcher-${name}`);
+    const dir = join(BUILD, `launcher ${name} (x86)`);
     mkdirSync(dir, { recursive: true });
     if (script) {
       writeFileSync(join(dir, 'zipper-sidecar.mjs'), [
@@ -274,9 +293,13 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
     const r = await runLauncher(port, dir);
     await ended(dir);
     const secs = launchWaitMs / 1000;
-    check(`Ticker Sidecar Start, run: node is launched and nothing takes the port: false after LAUNCH_WAIT_MS on the clock (${launchWaitMs} to 5000 ms; it took ${r.ms} ms), one warning that says "after about ${secs} seconds", that it may still be starting, and names npm install and start-zipper.bat`,
+    // A sidecar that could not open its guard port (finding 19) answers no probe either, so
+    // the same warning names the line config.log then has, and the fix.
+    check(`Ticker Sidecar Start, run: node is launched and nothing takes the port: false after LAUNCH_WAIT_MS on the clock (${launchWaitMs} to 5000 ms; it took ${r.ms} ms), one warning that says "after about ${secs} seconds", that it may still be starting, names a "guard port error" line in config.log with ZIPPER_GUARD_PORT and GUARD_PORT (finding 19), and names npm install and start-zipper.bat`,
       launchWaitMs > 0 && started(dir) && r.ret === false && r.warn === 1 && r.info === 0 && r.ms >= launchWaitMs && r.ms <= 5000
         && (r.warns?.[0] || '').startsWith(`[Ticker Sidecar Start] node was launched in ${dir} but nothing answers on port ${port} after about ${secs} seconds. It may still be starting.`)
+        && (r.warns?.[0] || '').includes(' If it never answers, read the last lines of config.log in that folder. A line with "guard port error" in it means a sidecar is running without its guard port')
+        && /ZIPPER_GUARD_PORT set to a free port, and set GUARD_PORT at the top of this action to the same port\./.test(r.warns?.[0] || '')
         && /npm install/.test(r.warns?.[0] || '') && /start-zipper\.bat/.test(r.warns?.[0] || ''),
       brief({ port, r, started: started(dir) }));
   }
@@ -290,6 +313,112 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
       started(dir) && r.ret === true && r.info === 1 && r.warn === 0 && r.ms < 2800
         && (r.infos?.[0] || '').startsWith(`[Ticker Sidecar Start] launched node zipper-sidecar.mjs in ${dir}: it started and holds its guard port ${port}.`),
       brief({ port, r, started: started(dir) }));
+  }
+}
+
+// ── The headers against the code ─────────────────────────────────────────────
+// Sentences the review of Sprint 11 found missing from the four headers (items 20 to 24 of
+// its list of what was not fixed), each held against the code, the README or the pages it
+// speaks of, so a change on either side fails its check.
+{
+  console.log('\n[1c] what the actions\' headers say, against their code, the README and the pages');
+  const read = (p) => readFileSync(join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
+  const flat = (s) => s.replace(/\s+/g, ' ');
+  const headerOf = (src) => flat(src.split('\n').filter((l) => /^\s*\/\//.test(l)).map((l) => l.replace(/^\s*\/\/\s?/, '')).join(' '));
+  const codeOf = (src) => src.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const readme = flat(read('README.md'));
+  const step1 = readme.slice(readme.indexOf('### 1. Streamer.bot actions'), readme.indexOf('### 2. '));
+  // Ticker Announce: the duration, with the figures read from its code.
+  {
+    const src = sources['Ticker Announce'];
+    const code = codeOf(src);
+    const parse = code.includes('if (!int.TryParse(durRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out duration)) duration = ');
+    const fallback = (/out duration\)\) duration = (\d+);/.exec(code) || [])[1];
+    const clamp = /duration = Math\.Min\((\d+), Math\.Max\((\d+), duration\)\);/.exec(code) || [];
+    const said = `duration in whole seconds: ${fallback} when it is missing, not a whole number, or too large for an int; otherwise held to ${clamp[2]}-${clamp[1]}.`;
+    check(`ticker-announce.cs: its header gives the duration as its code reads it (${fallback} when missing or not a whole number, held to ${clamp[2]}-${clamp[1]})`,
+      parse && !!fallback && !!clamp[1] && headerOf(src).includes(said), JSON.stringify({ parse, fallback, clamp: clamp.slice(1), said }));
+  }
+  // Ticker Command: it does not check who typed the command; the chat command's own
+  // permissions do that (README, setup step 1).
+  {
+    const src = sources['Ticker Command'];
+    const args = [...new Set([...codeOf(src).matchAll(/TryGetArg\("(\w+)"/g)].map((m) => m[1]))].sort();
+    check('ticker-command.cs: its header says it does not check who typed the command and to allow only moderators and the broadcaster in the chat command\'s own settings (README, setup step 1); its code reads only command, commandId, rawInput and value, and step 1 of the README says the same',
+      args.join(',') === 'command,commandId,rawInput,value'
+        && headerOf(src).includes('The action does not check who typed the command: in the chat command\'s own settings (Commands tab), allow only moderators and the broadcaster (README, setup step 1).')
+        && step1.includes('`Ticker Command` does not check who typed the command, so in the command\'s own settings (Commands tab), set its permissions so only **moderators** and the **broadcaster** can use it.'),
+      JSON.stringify({ args }));
+    // Where the first word of rawInput ends (review of Sprint 12, finding 18): PROTOCOL says
+    // at the first space of any kind, and both splits in the code use FirstSpace, which
+    // takes every character char.IsWhiteSpace takes. The table's rows run it.
+    const code = codeOf(src);
+    const protocol = flat(read(join('docs', 'PROTOCOL.md')));
+    const split = {
+      protocol: protocol.includes('After `!ticker`, and in a bare `rawInput`, the command is the first word of `rawInput`, which ends at the first space of any kind (a no-break or an ideographic space ends it as a plain one does), and the rest, trimmed, is the value.'),
+      bothSplits: code.split('int sp = FirstSpace(raw);').length === 3 && !code.includes('IndexOf(\' \')'),
+      firstSpace: /static int FirstSpace\(string s\)\s*\{\s*for \(int i = 0; i < s\.Length; i\+\+\)\s*if \(char\.IsWhiteSpace\(s\[i\]\)\) return i;\s*return -1;\s*\}/.test(code),
+    };
+    check('docs/PROTOCOL.md says the command after !ticker, and in a bare rawInput, ends at the first space of any kind; ticker-command.cs splits both at FirstSpace, which takes every char.IsWhiteSpace character',
+      Object.values(split).every(Boolean), JSON.stringify(split));
+    // How `value` is read (review of Sprint 12, finding 17, the owner's ruling): as an object,
+    // turned into text with the invariant culture, as Ticker Announce's Arg() reads, but not
+    // trimmed, as Arg() is; the header and PROTOCOL say so (and no longer that Announce's read
+    // is untrimmed). The table's typed rows run it (section [2]).
+    const read17 = {
+      code: code.includes('object vo;\n') && code.includes('if (CPH.TryGetArg("value", out vo) && vo != null) value = Convert.ToString(vo, CultureInfo.InvariantCulture);')
+        && !/TryGetArg\("value", out v\)/.test(code) && code.includes('using System.Globalization;'),
+      announce: codeOf(sources['Ticker Announce']).includes('return CPH.TryGetArg(key, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture).Trim() : "";'),
+      header: headerOf(src).includes('`value` is read as an object and turned into text here, with the invariant culture, as Ticker Announce reads its arguments, but without the trim Ticker Announce applies to them: a Boolean reads "True" and an Int32 its digits, whatever Streamer.bot\'s TryGetArg does when asked for a string.')
+        && !headerOf(src).includes('not trimmed, as Ticker Announce reads its arguments'),
+      protocol: protocol.includes('`Ticker Command` reads `value` as an object and turns it into text itself, with the invariant culture, as `Ticker Announce` reads its arguments, but without the trim `Ticker Announce` applies to them: a Boolean is relayed as `True` or `False` and an Int32 as its digits, whatever Streamer.bot\'s `TryGetArg` gives when asked for a string.')
+        && !protocol.includes('without trimming it, as `Ticker Announce` reads its arguments'),
+    };
+    check('ticker-command.cs: finding 17 (Sprint 12 review): it reads value as an object and turns it into text with Convert.ToString and the invariant culture, as Ticker Announce\'s Arg() reads, but without the trim Arg() applies; its header and docs/PROTOCOL.md say so, and neither says Announce\'s read is untrimmed',
+      Object.values(read17).every(Boolean), JSON.stringify(read17));
+  }
+  // Ticker Push: the sync comes from every page that loads panel-core.js, the control page
+  // included (neither page names another sync action).
+  {
+    const control = read(join('zipper-shared', 'control.html'));
+    const overlay = read(join('overlay', 'ticker.html'));
+    const core = read(join('zipper-shared', 'panel-core.js'));
+    const pages = {
+      loads: control.includes('<script src="panel-core.js"></script>') && overlay.includes('<script src="/zipper-shared/panel-core.js"></script>'),
+      noOtherAction: !control.includes('__SB_SYNC_ACTION') && !overlay.includes('__SB_SYNC_ACTION'),
+      coreSync: /const SYNC_ACTION = \(typeof window\.__SB_SYNC_ACTION === 'string'\)\s*\? window\.__SB_SYNC_ACTION\s*: 'Ticker Push';/.test(core)
+        && core.includes('sendNow(newJob(SYNC_ACTION, { reason: \'overlay-connect\' }, true));'),
+      header: headerOf(sources['Ticker Push']).includes('panel-core.js calls DoAction "Ticker Push" with NO tickerPayload whenever a page that loads it (an overlay, or the control page) connects or reconnects.'),
+    };
+    check('ticker-push.cs: its header says the sync with no tickerPayload comes whenever a page that loads panel-core.js connects, the control page as well as an overlay; both pages load it, and neither names another sync action',
+      Object.values(pages).every(Boolean), JSON.stringify(pages));
+  }
+  // Ticker Sidecar Start: where the CS0234 was seen, and its queue.
+  {
+    const header = headerOf(launcherSource);
+    const code = codeOf(launcherSource);
+    check('ticker-sidecar-start.cs: its References step says the CS0234 is what the .NET Framework compiler (the one this suite uses) gives first, and that which error Streamer.bot\'s own compiler gives first was not checked',
+      header.includes('With the .NET Framework compiler (the csc.exe that npm run verify:cs uses) the first error is CS0234 ')
+        && header.includes('which error Streamer.bot\'s own compiler gives first was not checked.'));
+    check('ticker-sidecar-start.cs: its header says to leave it in the Default queue, not the blocking queue of setup step 1, because after a launch it waits up to LAUNCH_WAIT_MS (its code does: CPH.Wait in a loop timed against LAUNCH_WAIT_MS); step 1 of the README keeps it in the default queue',
+      header.includes('Leave it in the Default queue, not the blocking queue of setup step 1 (README): after a launch it waits up to LAUNCH_WAIT_MS for the sidecar, and in that queue the runs of Ticker Command, Ticker Push and Ticker Announce would wait behind it.')
+        && /while \(!up && waited\.ElapsedMilliseconds < LAUNCH_WAIT_MS\) \{ CPH\.Wait\(/.test(code)
+        && step1.includes('(`Ticker Sidecar Start` stays in the default queue)'));
+    // Review of Sprint 12, finding 19 (keep running, fix the words): the header and the README
+    // no longer say a second run is harmless, or starts nothing, without the guard port; the
+    // sidecar's own line is the "guard port error" they name.
+    const sidecar = read('zipper-sidecar.mjs');
+    const step4 = readme.slice(readme.indexOf('### 4. Sidecar'), readme.indexOf('### 5. '));
+    const guard19 = {
+      sidecar: sidecar.includes('log(`guard port error: ${err.message} — continuing without the single-instance guard`);\n      res();'),
+      header: header.includes('Running it twice is harmless while the sidecar holds its single-instance guard port (:7496): this action checks that port first, and a second sidecar logs and exits. A sidecar that could not open the port (it writes "guard port error" to config.log and runs on without it) answers no probe, so each run starts one more (the warning after a launch says what to do).')
+        && !header.includes('Running it twice is harmless: it checks the guard port first'),
+      step1: step1.includes('If it did not, read the last lines of `config.log` in that folder: a line with "guard port error" in it means a sidecar is running without its guard port, which the action cannot see, so each run of it starts one more. End that `node.exe` (see step 4), start the sidecar with `ZIPPER_GUARD_PORT` set to a free port, and set `GUARD_PORT` at the top of the action to the same port. With no such line, run `npm install` there, or run `start-zipper.bat` once to see the error.'),
+      step4: step4.includes('Running the action while a sidecar is up starts nothing, as long as that sidecar holds its guard port: one that could not open it writes "guard port error" to `config.log`, runs on without it and is not seen, so each run of the action starts one more (see step 1).')
+        && !readme.includes('Running the action while a sidecar is up starts nothing.'),
+    };
+    check('ticker-sidecar-start.cs: finding 19 (Sprint 12 review): its header and the README say a run starts nothing only while the sidecar holds its guard port; one that logged "guard port error" in config.log (the sidecar\'s own line) is not seen, and each run starts one more; step 1 of the README says what to do (ZIPPER_GUARD_PORT and GUARD_PORT)',
+      Object.values(guard19).every(Boolean), JSON.stringify(guard19));
   }
 }
 
@@ -432,15 +561,26 @@ const EXTRA = {
 };
 const runsOf = (x) => x.runs || 1;
 
+// Review of Sprint 12, finding 17: every row that passes a Boolean or an Int32 runs a second
+// time with the stub's TryGetArg<string> made strict (CphStub.StrictStringReads: a value that
+// is not a string gives nothing), the other way Streamer.bot might read it. Ticker Announce's
+// Arg() and Ticker Command's `value` read an object and turn it into text, so they answer the
+// same both ways; a plain string read put back gives "" here and fails the row.
+const typedRows = (rows) => rows.filter((r) => Object.keys(r.types || {}).length > 0);
+
 for (const a of BUS) {
   const rows = table.rows.filter((r) => r.action === a.action);
+  const strictRows = typedRows(rows);
   const lines = [];
-  for (const row of rows) {
+  const addRow = (row, strict) => {
     lines.push('#reset');
+    if (strict) lines.push('#strictstrings=1');
     if (row.start !== null) lines.push('#global64 ticker.payload=' + b64(row.start));
     if (row.throw) lines.push('#throwtext64=' + b64(table.throwMessage), '#throwarg=' + row.throw);
     lines.push(runLine(row.args, row.types));
-  }
+  };
+  for (const row of rows) addRow(row, false);
+  for (const row of strictRows) addRow(row, true);
   for (const x of EXTRA[a.action]) lines.push(...x.lines);
   const script = join(BUILD, a.exe.replace('.exe', '-script.txt'));
   const out = join(BUILD, a.exe.replace('.exe', '-out.txt'));
@@ -453,23 +593,37 @@ for (const a of BUS) {
   }
   if (ran.status !== 0 || !existsSync(out)) stop(`${a.exe} ended with code ${ran.status} and ${existsSync(out) ? 'an' : 'no'} output file.\n${ran.stderr || ran.stdout || ''}`);
   const records = readRecords(out);
-  const calls = rows.length + EXTRA[a.action].reduce((n, x) => n + runsOf(x), 0);
+  const calls = rows.length + strictRows.length + EXTRA[a.action].reduce((n, x) => n + runsOf(x), 0);
   check(`${a.action}: one result for each of the ${calls} calls`, records.length === calls, `${records.length} results`);
 
   // Each row: what it returns, how many info lines and warnings it logs (rows 9.1, 9.3 and
   // 9.4), what it broadcasts and stores, and that nothing escaped Execute(). A row that
   // throws logs a warning that carries the exception, and its broadcast does not.
-  const wrong = [];
-  rows.forEach((row, i) => {
-    const r = records[i];
-    const ok = !!r && r.threw === undefined && r.ret === row.ret && r.warn === row.warn && r.info === row.info
-      && (row.broadcast === null ? r.bc.length === 0 : r.bc.length === 1 && r.bc[0] === row.broadcast)
-      && (!row.throw || (thrownLog(a.action, r) && noStub(r)))
-      && (a.action !== 'Ticker Push' || (row.stored === null ? !('ticker.payload' in r.g) : r.g['ticker.payload'] === row.stored));
-    if (!ok) wrong.push(`"${row.name}": wanted ret=${row.ret} info=${row.info} warn=${row.warn} broadcast=${row.broadcast === null ? 'none' : row.broadcast}${a.action === 'Ticker Push' ? ` stored=${row.stored}` : ''}; got ${short(r)}`);
-  });
+  const wrongOf = (list, from) => {
+    const wrong = [];
+    list.forEach((row, i) => {
+      const r = records[from + i];
+      const ok = !!r && r.threw === undefined && r.ret === row.ret && r.warn === row.warn && r.info === row.info
+        && (row.broadcast === null ? r.bc.length === 0 : r.bc.length === 1 && r.bc[0] === row.broadcast)
+        && (!row.throw || (thrownLog(a.action, r) && noStub(r)))
+        && (a.action !== 'Ticker Push' || (row.stored === null ? !('ticker.payload' in r.g) : r.g['ticker.payload'] === row.stored));
+      if (!ok) wrong.push(`"${row.name}": wanted ret=${row.ret} info=${row.info} warn=${row.warn} broadcast=${row.broadcast === null ? 'none' : row.broadcast}${a.action === 'Ticker Push' ? ` stored=${row.stored}` : ''}; got ${short(r)}`);
+    });
+    return wrong;
+  };
+  const wrong = wrongOf(rows, 0);
   check(`${a.action}: the compiled action answers every one of the table's ${rows.length} rows as the table says (what it returns, logs, broadcasts and stores)`, wrong.length === 0, wrong.join(' || '));
-  let at = rows.length;
+  // The typed rows again, strict (finding 17). Ticker Command's table holds a value passed as
+  // an Int32 and one passed as a Boolean; Ticker Announce's, its trigger rows; Ticker Push
+  // has none.
+  if (a.action !== 'Ticker Push') {
+    const valueTypes = [...new Set(strictRows.map((r) => r.types.value).filter(Boolean))].sort().join(',');
+    const wrongStrict = wrongOf(strictRows, rows.length);
+    check(`${a.action}: finding 17 (Sprint 12 review): the table's ${strictRows.length} rows that pass a Boolean or an Int32 answer the same with TryGetArg<string> of a value that is not a string giving nothing (CphStub.StrictStringReads), so no argument they pass typed is read as a string${a.action === 'Ticker Command' ? '; among them a value passed as a Boolean and one passed as an Int32' : ''}`,
+      strictRows.length >= (a.action === 'Ticker Command' ? 2 : 10) && (a.action !== 'Ticker Command' || valueTypes === 'bool,int') && wrongStrict.length === 0,
+      JSON.stringify({ rows: strictRows.length, valueTypes }) + ' ' + wrongStrict.join(' || '));
+  }
+  let at = rows.length + strictRows.length;
   for (const x of EXTRA[a.action]) {
     const rs = records.slice(at, at + runsOf(x));
     at += runsOf(x);
