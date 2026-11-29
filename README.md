@@ -300,12 +300,11 @@ A box you type in keeps what you typed, and is marked, until the sidecar
 reports the value you applied; press Esc in it to put back the current value.
 
 Paste the tournament URL (e.g. `https://challonge.com/blko42` or
-`https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. A
-Challonge address with a language in it, such as
-`https://challonge.com/fr/blko42`, is not handled yet: it is read as the
-tournament `fr`. Paste it without the language part:
-`https://challonge.com/blko42`. An address pasted without `https://` gets it (the box then shows it that way), and
-a start.gg admin page's address works too. An address longer than 2048
+`https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. An
+address pasted without `https://` gets it (the box then shows it that way), and
+these work too: a start.gg admin page's address, and a Challonge address in
+another language (`challonge.com/fr/…`) or of a bracket's sub-page
+(`…/standings`). An address longer than 2048
 characters is refused: the status line says so, and the URL set stays. A start.gg tournament URL works when
 the tournament has one event; when it has several, the status line says "paste
 a specific event URL" and names them: paste that event's own URL. **Set**
