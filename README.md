@@ -41,6 +41,12 @@ bracket site ──poll── zipper-sidecar.mjs ──DoAction──▶ Streame
                              └──────────── ticker:command (control page) ◀───────────┘
 ```
 
+> **Before applying settings**, wait for the control page to show a fresh
+> sidecar status, including after a reconnect. Applying one field too early
+> can overwrite other saved values. See the [remediation plan](docs/REMEDIATION-PLAN.md)
+> for the December review, including the NFC StreamKit ticker and both
+> Streamer.bot installations.
+
 ## Setup
 
 Requires Node ≥ 20, Streamer.bot ≥ 1.0.4 (tested on 1.0.4 and 1.0.7 as of
