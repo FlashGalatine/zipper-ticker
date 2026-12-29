@@ -77,7 +77,7 @@ The test establishes behavior under the defaults. It does not establish that a r
 
 ### ZIP-30 · The lockfile selects an affected WebSocket library
 
-Both the [lockfile](../package-lock.json) and the inspected installation resolve `ws` 8.21.0. The full and runtime-only npm audits each reported the same high-severity [GitHub advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). The first fixed 8.x release is [8.23.0](https://github.com/websockets/ws/releases/tag/8.23.0). In a disposable export, updating only the `ws` lock entry resolved 8.23.4 within the current range. A clean install then reported zero advisories. The same 636 server and protocol, 56 C# and 196 renderer checks also passed on that export. The sidecar normally connects to a local bot. Exposure beyond that local connection was not tested.
+At audit time both the [released lockfile](https://github.com/FlashGalatine/zipper-ticker/blob/v1.0.36/package-lock.json) and the inspected installation resolved `ws` 8.21.0. The full and runtime-only npm audits each reported the same high-severity [GitHub advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). The first fixed 8.x release is [8.23.0](https://github.com/websockets/ws/releases/tag/8.23.0). In a disposable export, updating only the `ws` lock entry resolved 8.23.4 within the current range. A clean install then reported zero advisories. The same 636 server and protocol, 56 C# and 196 renderer checks also passed on that export. The sidecar normally connects to a local bot. Exposure beyond that local connection was not tested.
 
 ### ZIP-31 · Following the StreamKit setup guide can reinstall older actions
 
@@ -108,7 +108,7 @@ Sprints 13 and 14 are independent. Start the local fixes without waiting for a p
 
 ### Sprint 13 · Update the WebSocket dependency in Zipper
 
-Address ZIP-30. Refresh the lockfile within the declared range, review the resolved version and integrity, then run a clean install, both npm audits and all three Zipper suites. Check connection, reconnect, guard and shutdown with the mock. Ship install and restart instructions. Verify the installed version before starting the replacement process. Preserve the operator's config and saved payload.
+ZIP-30 now pins `ws` 8.23.4 in the [lockfile](../package-lock.json) within the existing range. The registry integrity matched and both npm audits reported zero advisories after a clean install. The [installation and restart steps](../README.md#4-sidecar) still apply to each running copy. An existing `node_modules` folder and an already running process do not pick up a new lockfile automatically.
 
 ### Sprint 14 · Bring the NFC StreamKit ticker up to date
 
@@ -158,7 +158,7 @@ Avoid inferring a champion or completion from the last visible match in an unkno
 
 Windows, Node 22.24.0 and Playwright Core 1.65.0 were used for Zipper. Run the [three suites](../README.md#dev--tests) sequentially on isolated ports. Confirm that each completed without skips. All 30 generated HTML pages matched current StreamKit and a second generation produced no changes. The focused reproductions above are outside the suite counts. Real Twitch gifts, live tournament responses, a running second profile and on-air transitions remain unverified.
 
-Keep one PR per implementation sprint, stack dependent changes in order and use merge commits after review. For each Zipper release, use the pre-release commit count for the patch number, update the manifest and both lockfile version fields, add a deployment note and tag the release. Keep compatibility with the previous pasted actions for one release. This planning PR needs no version change, tag, re-paste or restart.
+Keep one PR per implementation sprint, stack dependent changes in order and use merge commits after review. For each Zipper release, use the pre-release commit count for the patch number, update the manifest and both lockfile version fields, add a deployment note and tag the release. Keep compatibility with the previous pasted actions for one release. The original planning PR was documentation only.
 
 [p1]: https://github.com/FlashGalatine/zipper-ticker/pull/1
 [p2]: https://github.com/FlashGalatine/zipper-ticker/pull/2

@@ -162,9 +162,20 @@ Set the OBS source size to match: `?w=` width (default 1920), `?h=` height
 ### 4. Sidecar
 
 ```
-npm install
+npm ci --omit=dev
+npm ls ws
 start-zipper.bat        (or: npm run sidecar)
 ```
+
+**Upgrading from 1.0.36 for ZIP-30.** Stop the old sidecar before
+replacing its dependencies. Keep `config.json` and the saved Streamer.bot
+payload. Copy the matching `package.json` and `package-lock.json` into the
+sidecar folder and run the first two commands there. Check that `npm ls ws`
+shows `ws@8.23.4` for this update. Then start **one** sidecar, using either
+the launcher above or the Streamer.bot action. Check the latest startup in
+`config.log` for a guard port error or a second instance and wait for fresh
+status on the control page. No C# paste is needed for this dependency
+update. Use `npm ci` with dev dependencies for the verification suites.
 
 **The sidecar must be running** — it's what turns control-page clicks into
 polls and pushes. If it isn't up, the control page shows a red banner, and the
