@@ -460,6 +460,15 @@ message is set on the control page, or from a Stream Deck with the
 ¹ The keyless start.gg proxy may reject the sets query; if it 400s, add an API
 key (start.gg → developer settings).
 
+On Challonge, `team.challonge.com/fr/ab/standings` selects bracket `ab`
+on `team.challonge.com`. Public bracket requests use HTTPS on the default
+port and drop the pasted query. A keyed request falls back to that page
+only for an HTTP 404. If the control page reports “Challonge API: the
+answer was not JSON”, the API returned an unreadable answer. Check the
+connection and retry. If Zipper cannot read the public page, check the
+link and confirm that visitors can see the published bracket. If the
+bracket is empty, check that matches have been generated.
+
 Zipper follows a site's redirect only on that site: only for a plain read (not
 start.gg's queries), only to an `https://` address on the same host or another
 host of the same platform (such as `www.challonge.com` from `challonge.com`),
