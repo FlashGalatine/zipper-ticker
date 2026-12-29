@@ -870,9 +870,13 @@ try {
       await page.evaluate(() => {
         const send = window.__ZIPPER_SEND_COMMAND;
         window.sentSettings = [];
+        window.queued = new Set();
+        window.addEventListener('sb:action-queued', e => window.queued.add(e.detail.id));
         window.__ZIPPER_SEND_COMMAND = (cmd, value) => {
           if (cmd !== 'status') window.sentSettings.push([cmd, ['setOptions', 'setCaps', 'setMessage'].includes(cmd) ? JSON.parse(value) : value]);
-          return send(cmd, value);
+          const id = send(cmd, value);
+          if (cmd !== 'status') window.lastSetting = id;
+          return id;
         };
       });
       await fill('topn', '4');
@@ -993,6 +997,110 @@ try {
       check('ZIP-26: after a lost sidecar with the socket still open, both toggles take the first live values',
         silent && await page.isChecked('#msgon') && await page.isChecked('#autosched')
         && !await page.locator('#msgon.dirty, #autosched.dirty').count() && !await gated());
+
+      await writes();
+      await status();
+      // Only a definite failure makes the submitted text a new draft again.
+      // A retry can be an intentional clear, and a newer edit must always win.
+      for (const [draft, edit] of [['New event at 9'], [''], ['Earlier event', 'Replacement event']]) {
+        await fill('msgtext', draft);
+        await mockSwitch('/mock/missing?name=Ticker%20Command&on=1');
+        try {
+          await click('msgon');
+          await page.waitForFunction(() => /Action missing/.test(document.getElementById('sb-note').textContent), null, { timeout: 4000 });
+        } finally { await mockSwitch('/mock/missing?name=Ticker%20Command&on=0'); }
+        await exact('a refusal never retries by itself', [['setMessage', { text: draft, enabled: true }]]);
+        await status();
+        if (edit) await fill('msgtext', edit);
+        await click('msgon');
+        const text = edit ?? draft;
+        await exact('retry after a refusal enables the intended text ' + JSON.stringify(text), [['setMessage', { text, enabled: true }]]);
+        await status({ message: { text, enabled: true } });
+        await status();
+      }
+
+      // The first refusal arrives after a second submission for the same
+      // field. Only the matching request can make text unsent again.
+      await fill('msgtext', 'Older');
+      await click('btn-msg');
+      const oldId = await page.evaluate(() => window.lastSetting);
+      await fill('msgtext', 'Newer');
+      await click('btn-msg');
+      await page.evaluate(id => window.dispatchEvent(new CustomEvent('sb:action-error',
+        { detail: { id, action: 'Ticker Command', error: 'Delayed refusal' } })), oldId);
+      await writes();
+      await status();
+      await click('msgon');
+      await exact('a stale refusal cannot replay the newer submission', [['setMessage', { enabled: true }]]);
+      await status({ message: { text: 'Newer', enabled: true } });
+      await status();
+
+      // Hold one request on the wire and drop the whole connection. A message
+      // queued behind it definitely did not go out. One on the wire might have.
+      for (const queued of [true, false]) {
+        const text = queued ? 'Waiting in the queue' : 'Already on the wire';
+        await fill('msgtext', text);
+        await mockSwitch('/mock/delay?name=Ticker%20Command&ms=3500');
+        try {
+          if (queued) await click('btn-poll');
+          await click('msgon');
+          await page.evaluate(() => fetch('/mock/kick'));
+          await page.waitForSelector('body.offline', { timeout: 3000 });
+        } finally { await mockSwitch('/mock/delay?name=Ticker%20Command&ms=0'); }
+        await writes();
+        await page.waitForSelector('body:not(.offline)', { timeout: 12000 });
+        await status();
+        await click('msgon');
+        await exact(queued ? 'resend a dropped draft on the next click' : 'never replay an uncertain submission on a toggle',
+          [['setMessage', queued ? { text, enabled: true } : { enabled: true }]]);
+        await status({ message: { text, enabled: true } });
+        await status();
+      }
+
+      // No relay echo means there was no sidecar heartbeat to time out.
+      // A separate error broadcast must not cancel either switch's recovery.
+      for (const unrelatedError of [false, true]) {
+        await fill('msgtext', 'Keep this draft');
+        await mockSwitch('/mock/silent?name=Ticker%20Command&on=1');
+        try {
+          await click('autosched', 'msgon');
+          // Each silent action can hold the transport for 800 ms. Start the
+          // wait at the second acknowledgement, regardless of queue depth.
+          await page.waitForFunction(() => window.queued.has(window.lastSetting), null, { timeout: 5000 });
+          if (unrelatedError) await page.evaluate(() => window.dispatchEvent(
+            new CustomEvent('ticker:error', { detail: { message: 'Other action failed' } })));
+          await sleep(2000);
+        } finally { await mockSwitch('/mock/silent?name=Ticker%20Command&on=0'); }
+        await status();
+        check('ZIP-26: unanswered switches recover from the live status and keep the draft, other error=' + unrelatedError,
+          !await page.isChecked('#msgon') && await page.isChecked('#autosched')
+          && !await page.locator('#msgon.dirty, #autosched.dirty').count() && await value('msgtext') === 'Keep this draft'
+          && await page.locator('#msgtext.dirty').count() === 1,
+          JSON.stringify(await page.evaluate(() => ['msgon', 'autosched', 'msgtext'].map(id => {
+            const box = document.getElementById(id);
+            return [id, box.checked, box.className, box.value, box.disabled];
+          }))));
+        await writes();
+        await page.locator('#msgtext').press('Escape');
+        await status({ auto: { ...statusOf().auto, enabled: false }, message: { ...saved.message, enabled: true } });
+        await status();
+      }
+
+      // Neither an older timeout nor its late echo can settle a newer click.
+      await mockSwitch('/mock/silent?name=Ticker%20Command&on=1');
+      try {
+        await click('autosched');
+        await page.waitForFunction(() => window.queued.has(window.lastSetting), null, { timeout: 5000 });
+        await sleep(850);
+        await click('autosched');
+        await sleep(950);
+      } finally { await mockSwitch('/mock/silent?name=Ticker%20Command&on=0'); }
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('ticker:command',
+        { detail: { command: 'setAutoSchedule', value: 'false' } })));
+      await status({ auto: { ...statusOf().auto, enabled: false } });
+      check('ZIP-26: an older timeout and echo leave the newer click pending',
+        await page.isChecked('#autosched') && await page.locator('#autosched.dirty').count() === 1);
+      await status();
     } finally { await closePage(p); }
   }
 

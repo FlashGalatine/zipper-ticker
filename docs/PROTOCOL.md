@@ -675,6 +675,12 @@ newly edited text, while applying just the text leaves the switch alone.
 Apply sends new edits first. With no new edits it retries any unconfirmed
 fields in that group. A clean Apply or Set sends nothing.
 
+A refusal or a disconnect that drops a queued request makes the matching
+message draft eligible for the next toggle. An in-flight request has an
+unknown outcome. Its text needs an explicit Apply to retry. If the relay
+echo times out, only a switch still waiting for that request reverts to
+its latest live value. The dock probes for a fresh status and keeps edits.
+
 > **Why the batched `setCaps` / `setOptions` exist.** Streamer.bot can mix up
 > the arguments of two runs of the same action when the runs overlap: two
 > `DoAction`s to one action within a few milliseconds can both run with the

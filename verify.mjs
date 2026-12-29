@@ -601,7 +601,7 @@ function clampCopiesDiffer(sidecarSrc, pageSrc) {
   const pairs = [
     ['caps text', cut(/noteSent\('capstext', caps\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.caps\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setCaps'))],
     ['logo', cut(/noteSent\('capslogo', caps\.logo\.slice\(0, (\d+)\)\);/, pageSrc), cut(/const s = String\(v \?\? ''\)\.trim\(\)\.slice\(0, (\w+)\);/, slice(sidecarSrc, 'function checkLogo(v) {', '\n}\n'))],
-    ['message', cut(/noteSent\('msgtext', m\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.message\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setMessage'))],
+    ['message', cut(/noteSent\('msgtext', m\.text\.slice\(0, (\d+)\), id\);/, pageSrc), cut(/config\.message\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setMessage'))],
   ];
   for (const [what, p, s] of pairs) if (!(p > 0) || p !== s) out.push(`${what}: the page cuts at ${p}, the sidecar at ${s}`);
   // The logo is trimmed before it is cut on both sides: the page trims the box's value, and
@@ -698,7 +698,7 @@ async function testDetection() {
         ['the sidecar\'s clampInt rounding down', sidecarSrc.replace('try { n = Math.round(Number(v)); } catch { return fallback; }', 'try { n = Math.floor(Number(v)); } catch { return fallback; }'), pageSrc],
         ['the page\'s topN range at 0 to 50', sidecarSrc, pageSrc.replace('clampInt(o.topN, 0, 100, liveRaw.topn)', 'clampInt(o.topN, 0, 50, liveRaw.topn)')],
         ['the page\'s maxItems range at 1 to 50', sidecarSrc, pageSrc.replace('clampInt(o.maxItems, 1, 100, liveRaw.maxitems)', 'clampInt(o.maxItems, 1, 50, liveRaw.maxitems)')],
-        ['the page\'s message cut at 999', sidecarSrc, pageSrc.replace("noteSent('msgtext', m.text.slice(0, 1000));", "noteSent('msgtext', m.text.slice(0, 999));")],
+        ['the page\'s message cut at 999', sidecarSrc, pageSrc.replace("noteSent('msgtext', m.text.slice(0, 1000), id);", "noteSent('msgtext', m.text.slice(0, 999), id);")],
       ];
       const unchanged = mutations.filter(([, s, p]) => s === sidecarSrc && p === pageSrc).map(([what]) => what);
       const missed = mutations.filter(([, s, p]) => !(s === sidecarSrc && p === pageSrc) && clampCopiesDiffer(s, p).length === 0).map(([what]) => what);
