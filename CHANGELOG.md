@@ -10,6 +10,20 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.51] — 2026-12-29
+
+**Deploy from 1.0.36** by stopping the old sidecar and copying the matching
+`package.json` and `package-lock.json` to its folder. Keep `config.json` and
+the stored ticker payload. Run `npm ci --omit=dev`, confirm `ws@8.23.4` with
+`npm ls ws` and [start one sidecar](README.md#4-sidecar). Wait for fresh
+control page status. No C# changes or OBS reload are required for this update.
+
+### Fixed
+
+- **ZIP-30** updates the locked `ws` from 8.21.0 to 8.23.4 to address
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+  The declared range and all other dependencies stay the same.
+
 ## [1.0.36] — 2026-11-28
 
 The pre-merge review of the whole stack, and its fixes.
@@ -843,7 +857,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...main
+[1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51
 [1.0.36]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...v1.0.36
 [1.0.34]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.32...v1.0.34
 [1.0.32]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.30...v1.0.32
