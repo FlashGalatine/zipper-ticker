@@ -341,6 +341,11 @@ that group. Toggling a message includes newly typed text once. Applying
 the text alone never changes the switch. If the sidecar stops responding,
 both switches take their values from the next confirmed snapshot.
 
+If Streamer.bot refused the message or it never left the queue, the
+next toggle includes the draft again. If delivery is uncertain, check
+the preview and use Apply to retry the text. A switch with no command
+echo returns to its last confirmed value and asks for a fresh status.
+
 A status shows the settings in memory. If a disk write fails, resolve the
 file problem and click **Retry failed save**. It saves the sidecar's current
 settings, leaving unsubmitted edits alone. If a hand edit or load problem
