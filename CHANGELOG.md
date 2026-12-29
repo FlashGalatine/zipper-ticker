@@ -10,6 +10,31 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.74] — 2026-12-29
+
+**Deploy from 1.0.62** by backing up each profile and its saved result,
+stopping its helper, replacing the manifests and `platforms/challonge.js`,
+then restarting the helper. Check the selected tournament and its first
+result off air. Keep the existing actions, private settings and queues.
+Earlier installations also need their applicable upgrade steps below.
+
+### Fixed
+
+- Challonge URLs preserve the community and bracket after a regional
+  locale. Two-letter brackets still work before a subpage. The public
+  fallback uses HTTPS and follows only a keyed HTTP 404 (ZIP-20).
+- An unreadable API answer or malformed participant or match list fails
+  the poll without replacing a good result or quoting the response.
+- The public parser can find a later usable bracket within the same
+  script or a later script. An empty bracket retains its own guidance.
+- Missing scores stay unknown. A reported zero is preserved. Forfeits
+  need an explicit winner before the ticker highlights a player.
+
+### Tests
+
+- The crawl test waits for playback to resume before timing the fade.
+  The tolerance, ticker behavior and NFC fade threshold are unchanged.
+
 ## [1.0.62] — 2026-12-29
 
 **Deploy from 1.0.57** after backing up both configurations and replays.
@@ -934,7 +959,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.62...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.74...main
+[1.0.74]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.62...v1.0.74
 [1.0.62]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.57...v1.0.62
 [1.0.57]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...v1.0.57
 [1.0.55]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...v1.0.55

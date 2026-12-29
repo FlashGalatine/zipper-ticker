@@ -2,15 +2,15 @@
 
 Reviewed 28 December 2026 against [main at fd810a0](https://github.com/FlashGalatine/zipper-ticker/commit/fd810a0c4e2fcb6331ea31117ad7a0753b1025b4). Its files match [v1.0.36](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.36). This plan records the review and proposes Sprints 13–19. It changes no installed software.
 
-**Progress on 29 December.** The operator approved the NFC ticker in OBS with the 20-second fade threshold. The original Sprint 17 release was installed off air for both profiles with automatic launch and separate tournament data. The subsequent dock and final-result recovery fixes have been tested with local substitutes. They need a separate deployment. Use the [current actions](../actions) when setting up a profile.
+**Progress on 29 December.** The operator approved the NFC ticker in OBS with the 20-second fade threshold. The original Sprint 17 release was installed off air for both profiles with automatic launch and separate tournament data. We tested the dock and final-result fixes in v1.0.62 and the Challonge fixes in v1.0.74 with synthetic data. Both updates still need deployment. Sprint 19 is deferred. Use the [current actions](../actions) when setting up a profile.
 
 ## What shipped since November
 
 The 18 November audit covered v1.0.11. Twelve PRs merged on 29 November. The [changelog](../CHANGELOG.md) gives the release and installation instructions. This table tracks all 24 original findings. A fix in the repository still needs to reach each copied client and pasted action.
 
-Of the original 24, 21 have shipped fixes or an accepted behavior in stock Zipper. ZIP-07 is open, ZIP-20 is partial and ZIP-23 is deferred. December adds seven findings, ZIP-25 through ZIP-31.
+At the 28 December baseline, 21 of the original 24 findings had shipped fixes or an accepted behavior in stock Zipper. ZIP-07 was open, ZIP-20 was partial and ZIP-23 was deferred. The December audit added seven findings, ZIP-25 through ZIP-31. Sprint 18 completes ZIP-20.
 
-| Sprint and release | Findings and current status |
+| Sprint and release | Findings at the 28 December baseline |
 | --- | --- |
 | [0][p1] · 1.0.14 and [1][p2] · 1.0.16 | Setup guidance, blocking queue, test infrastructure and Node 20 minimum shipped. Live setup checks remain per installation. |
 | [2][p3] · 1.0.18 | ZIP-01, ZIP-08, ZIP-12. Command limits, case handling and stopping on URL clear shipped. The chat limit also needs the current C# action. |
@@ -83,9 +83,9 @@ At audit time both the [released lockfile](https://github.com/FlashGalatine/zipp
 
 The kit's setup guide still points to four `Broadcast/sb-actions/ticker-*.cs` files. Both current StreamKit and the November ticker port contain the July Command, Push, Announce and launcher sources. The launcher's example directory differs from the folder in use. Rebuilding the current profile from those files would remove the chat limits and gift handling described under ZIP-28.
 
-## Challonge remains a separate review
+## Challonge audit baseline
 
-[PR #10 at be1860d](https://github.com/FlashGalatine/zipper-ticker/pull/10) is open against main. It covers URL parsing and the embed address, without a release or tag. Comparing the adapters directly, `/fr/demo` and `/pt-BR/demo` selected the locale on main and `demo` on the PR. The PR rejected `/tournaments/1`. Both preserved the two-letter bracket in `/ab/standings`.
+At the audit, [PR #10 at be1860d](https://github.com/FlashGalatine/zipper-ticker/commit/be1860da9dfa9d31345080798280f9841910bb88) covered URL parsing and the embed address. Comparing the adapters directly, `/fr/demo` and `/pt-BR/demo` selected the locale on main and `demo` on the PR. The PR rejected `/tournaments/1`. Both preserved the two-letter bracket in `/ab/standings`.
 
 The following synthetic cases behaved identically on both revisions of [the adapter](../platforms/challonge.js).
 
@@ -93,7 +93,7 @@ The following synthetic cases behaved identically on both revisions of [the adap
 - **Swiss between rounds.** A store marked underway with one completed pairing became `completed` with a Final and standings. This can stop automatic polling before the next round and feed the wrong names into Top N.
 - **Two stages.** An API group match in a double-elimination event became Grand Final. The adapter also retained suggested play order when synthetic completion times ran in reverse. The real availability of those timestamps still needs confirmation.
 
-These cases test how the code interprets supplied data. They do not establish the live service's response shape. Keep the remaining review items from #10 visible, including bounded embed parsing and a useful error for a successful HTTP response containing invalid JSON.
+These synthetic examples show how the code interprets supplied data. The remaining format, ranking and completion questions belong to ZIP-07. Sprint 18 covers bounded embed parsing and unreadable API responses separately.
 
 ## Proposed delivery order
 
@@ -104,7 +104,7 @@ Sprints 13 and 14 are independent. Start the local fixes without waiting for a p
 | Before the next ticker deployment | Ready | 13 · dependency, 14 · StreamKit page and setup files |
 | Before relying on dock edits | Ready | 15 · saved settings, 16 · announcement drafts |
 | Before switching profiles | Approved automatic launch and separate data | 17 · installation and handoff |
-| Separate adapter work | Review #10 separately. Sprint 19 is deferred. | 18 · PR #10, 19 · tournament formats |
+| Separate adapter work | Reviewed in [PR #10][p10]. Sprint 19 is deferred. | 18 · ZIP-20 in v1.0.74, 19 · tournament formats |
 
 ### Sprint 13 · Update the WebSocket dependency in Zipper
 
@@ -141,9 +141,11 @@ Back up each profile's actions, triggers, permissions, queues, mappings, config 
 
 ### Sprint 18 · Finish the separate Challonge URL review
 
-Keep ZIP-20 on [PR #10][p10]. Recheck locales, two-letter slugs, reserved pages and the HTTPS embed destination against the latest base. Track the parser cost and non-JSON response separately from the URL tests. Require bounded processing and a readable error without disclosing credentials. Preserve the separate review and assign a release only when ready to land.
+[PR #10][p10] completes ZIP-20 in [v1.0.74](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.74). Regional prefixes preserve the community and bracket. Two-letter brackets still work before a subpage. The public embed uses HTTPS, and a keyed request falls back only on HTTP 404. The parser advances through scripts and assignments, skips unusable stores and retains guidance for an empty bracket.
 
-### Sprint 19 · Validate Challonge formats with recordings
+The regression tests use local fixtures. An invalid API response preserves the previous result and keeps polling without quoting the response. Tests through the NFC ticker distinguish unreported scores from zero and require a declared winner for forfeits. See the [changelog](../CHANGELOG.md) for the update from v1.0.62.
+
+### Sprint 19 · Validate Challonge formats with recordings (deferred)
 
 Finish ZIP-07 once approved recordings exist. Capture paired embed and API samples at six points on owner-controlled test brackets. Cover Swiss mid-round, between rounds and finished, round robin underway and finished, and completed single elimination. Keep raw material private. Use minimized, reviewed fixtures. Check whether the store identifies the format and whether Swiss creates pairings incrementally. Get a separate two-stage example and agree on group labels before asserting that behavior.
 
