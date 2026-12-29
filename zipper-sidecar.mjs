@@ -67,6 +67,7 @@
 // why, and the control page shows it. A config.json.tmp left by a crash, or by a save
 // whose write in place failed, is kept while config.json is refused, and configWarning
 // says when it holds a whole copy of the settings.
+// A profile must opt in to inherited API keys with allowEnvKeys in zipper-profile.json.
 // API keys may also come from env: CHALLONGE_API_KEY, STARTGG_API_KEY, used when
 // config.json has none, and never saved to it. A key that is not printable ASCII (a
 // space or a line break inside it) is not used, and configWarning names it. A key
@@ -134,9 +135,38 @@ const LOG_OLD_PATH = `${LOG_BASE}.old.log`;
 const LOG_MAX_BYTES = 1024 * 1024;
 const LOG_KEEP_BYTES = LOG_MAX_BYTES / 2;
 const SB_WS_URL = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
-// Single-instance guard: a second launch (double-click + SB action) exits
-// cleanly instead of double-polling. Greenroom holds 7495; Zipper takes 7496.
-const GUARD_PORT = Number(process.env.ZIPPER_GUARD_PORT) || 7496;
+// A single installation needs no profile. Separate installations each pin the exact
+// Hello name and a different guard port, even when the bots share their WebSocket
+// address and instance ID. The launcher also requires that file and checks its port.
+let expectedInstance = null;
+let allowEnvKeys = true; // Preserve the existing behavior for a single installation.
+let guardPort = Number(process.env.ZIPPER_GUARD_PORT) || 7496;
+// ZIPPER_PROFILE_V1
+async function loadProfile() {
+  const args = process.argv.slice(2).filter(arg => arg.startsWith('--profile-port'));
+  const path = resolve(dirname(CONFIG_PATH), 'zipper-profile.json');
+  let raw;
+  try { raw = await readFile(path, 'utf8'); }
+  catch (err) {
+    if (!args.length && err.code === 'ENOENT') return;
+    log('Cannot read zipper-profile.json beside the config. Stopping before startup.');
+    process.exit(1);
+  }
+  let pin;
+  try { pin = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { /* fixed message below */ }
+  const name = pin?.instanceName, port = pin?.guardPort;
+  if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\r\n\0]/.test(name)
+      || !Number.isInteger(port) || port < 1 || port > 65535
+      || (args.length && (args.length !== 1 || args[0] !== '--profile-port=' + port))
+      || (pin.allowEnvKeys !== undefined && typeof pin.allowEnvKeys !== 'boolean')
+      || (process.env.ZIPPER_GUARD_PORT && Number(process.env.ZIPPER_GUARD_PORT) !== port)) {
+    log('Check zipper-profile.json: expected an instanceName and a guardPort matching the launcher and ZIPPER_GUARD_PORT. Stopping.');
+    process.exit(1);
+  }
+  expectedInstance = name;
+  guardPort = port;
+  allowEnvKeys = pin.allowEnvKeys === true;
+}
 // Set by the verify suite. Without it a stub: URL is refused and nothing is read.
 const STUB_ALLOWED = process.env.ZIPPER_ALLOW_STUB === '1';
 
@@ -317,6 +347,9 @@ let eventState = null; // last fetched tournament state (upcoming/in_progress/co
 let eventStartAt = null; // platform's advertised start time (ISO), when it has one
 let waitingUntil = null; // set while auto-scheduling waits before an upcoming event: its next check
 let autoStopped = null; // 'completed' after an automatic stop, for the status line
+// A pinned profile owes one final result. A restart must fetch it again
+// before the push can be acknowledged, even with auto-scheduling off.
+let finalRecovery = null; // 'fetch' | 'push' | null
 let urlGeneration = 0; // ZIP-02: bumped by every accepted setUrl; a poll keeps the one it began under
 let pollAgain = false; // a pollNow or start that arrived while a poll was in flight
 let pollAbort = null; // the AbortController of the poll in flight
@@ -578,7 +611,7 @@ function checkKey(value) {
 function keyFor(fileValue, field, envName) {
   const fromFile = checkKey(fileValue);
   if (fromFile.refused) { warnConfig(`key:${field}`, badKeyMessage(`${field} in config.json`)); return null; }
-  if (fromFile.key || !envName) return fromFile.key;
+  if (fromFile.key || !envName || !allowEnvKeys) return fromFile.key;
   const fromEnv = checkKey(process.env[envName]);
   if (fromEnv.refused) { warnConfig(`key:${envName}`, badKeyMessage(`${envName} (environment variable)`)); return null; }
   return fromEnv.key;
@@ -730,6 +763,8 @@ function adoptConfig(parsed) {
     autoSchedule: parsed.autoSchedule === undefined ? true : !!parsed.autoSchedule,
     autoStart: !!parsed.autoStart,
   };
+  finalRecovery = expectedInstance && config.autoStart && config.tournamentUrl && parsed.retryFinal === true
+    ? 'fetch' : null;
   setRedactions();
   keysInUse.challonge = keyFor(config.challongeApiKey, 'challongeApiKey', 'CHALLONGE_API_KEY');
   keysInUse.startgg = keyFor(config.startggApiKey, 'startggApiKey', 'STARTGG_API_KEY');
@@ -758,8 +793,11 @@ async function saveConfig() {
     return;
   }
   if (configEditedByHand) return;
-  // autoStart persists the CURRENT polling intent so a sidecar restart resumes.
-  const text = JSON.stringify({ ...config, autoStart: polling }, null, 2);
+  // A handoff discards the in-memory result. Persist the distinction between
+  // a one-time recovery and a regular poll loop until the final is queued.
+  const text = JSON.stringify({
+    ...config, autoStart: polling || !!finalRecovery, retryFinal: finalRecovery ? true : undefined,
+  }, null, 2);
   try {
     await writeFlushed(TMP_PATH, text);
     // Row 5.4: a hand edit since the last read or write is left as it is.
@@ -985,6 +1023,7 @@ function stopPolling() {
   polling = false;
   waitingUntil = null;
   autoStopped = null;
+  finalRecovery = null;
   pollAgain = false;
   disarmPoll();
   persist();
@@ -1099,11 +1138,14 @@ function scheduleRegular() {
 function afterPoll() {
   waitingUntil = null;
   if (!polling) return;
-  if (config.autoSchedule && !consecutiveErrors && eventState === 'completed') {
+  // During recovery use normal backoff on errors, then stop after the
+  // first successful fetch. Changing the scheduler cannot turn it into a loop.
+  if (!consecutiveErrors && (finalRecovery === 'fetch' || (config.autoSchedule && eventState === 'completed'))) {
     polling = false;
-    autoStopped = 'completed';
+    autoStopped = eventState === 'completed' ? 'completed' : null;
+    finalRecovery = expectedInstance && (pushOwed || !pushSettled) ? 'push' : null;
     persist();
-    log('event completed — polling auto-stopped');
+    log(autoStopped ? 'event completed — polling auto-stopped' : 'recovery finished — polling stopped');
     return;
   }
   const next = scheduleRegular();
@@ -1856,8 +1898,8 @@ function createSendQueue({ send, isOpen, nextId, onReply, setTimeout, clearTimeo
 // Which broadcast is a job's own, from what the C# actions already echo (no re-paste): a
 // push by its payload's generatedAt (each is a unique millisecond, see stampNow); a status
 // by the seq inside its value (Ticker Command passes the value through as it is); an
-// announcement by its kind and its text, trimmed (the C# trims its arguments). A page's
-// connect-sync, its commands and a Twitch announcement do not match.
+// untagged milestone by its kind, text and duration. A tagged dock send with
+// the same wording cannot release this queue.
 // The stamp is compared as a time, never as text: Streamer.bot's WebsocketBroadcastJson
 // parses the payload with Newtonsoft's default date handling and writes it out again, so a
 // date-shaped string can come back in another form (measured on 1.0.7 for Greenroom:
@@ -1873,9 +1915,10 @@ function statusMatch(seq) {
     try { return JSON.parse(d.value)?.seq === seq; } catch { return false; }
   };
 }
-function announceMatch(kind, text) {
+function announceMatch(kind, text, duration) {
   const want = String(text).trim();
-  return (d) => d.type === 'ticker:announce' && d.kind === kind && typeof d.text === 'string' && d.text.trim() === want;
+  return (d) => d.type === 'ticker:announce' && d.kind === kind && d.text === want
+    && d.duration === duration && d.zipperSendId === undefined;
 }
 // ── send queue: END ──
 
@@ -1925,28 +1968,66 @@ function actionNotice() {
   return [...actionErrors].filter(([name]) => name !== 'Ticker Command').map(([, text]) => text).join(' · ');
 }
 
+// sbWs is the send queue's socket. Never expose an open but unidentified socket
+// to it, including for a delayed retry or a poll that finished during a handoff.
+let startedPollingServices = false;
+function startPollingServices() {
+  if (startedPollingServices) return;
+  startedPollingServices = true;
+  startSePolling();
+  if (config.autoStart && config.tournamentUrl) startPolling();
+}
+
 function connectSb() {
-  if (sbWs && sbWs.readyState === WebSocket.OPEN) return;
+  if (sbWs) return;
   try {
-    sbWs = new WebSocket(SB_WS_URL);
-    sbWs.on('open', () => {
-      if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
+    const ws = new WebSocket(SB_WS_URL, expectedInstance ? { handshakeTimeout: 5000 } : {});
+    let helloTimer, mismatch = false;
+    const subscribe = () => {
+      clearTimeout(helloTimer);
+      sbWs = ws;
       // Lowercase `general` — the SB Subscribe case gotcha (delivered events carry
       // capitalized 'General'; a capitalized Subscribe silently receives nothing).
-      sbWs.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
+      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
       log(`Connected to Streamer.bot at ${SB_WS_URL}`);
+      if (expectedInstance) startPollingServices();
       pushStatus();
       // ZIP-09: a push that did not get through (Streamer.bot down, still starting, or
       // the action missing) is made good now: the payload the sidecar holds, pushed again.
       // A message-only setup never polls, so no other code path would ever put the
       // configured message on screen after a restart.
       if ((pushOwed && lastPayload) || (!polling && messageBlock())) pushCurrent();
+    };
+    ws.on('open', () => {
+      if (!expectedInstance) return subscribe();
+      helloTimer = setTimeout(() => {
+        log('No Streamer.bot Hello received for this profile. Retrying.');
+        ws.terminate();
+      }, 5000);
     });
-    sbWs.on('close', () => { sbWs = null; sendQueue.close(); scheduleSbReconnect(); });
-    sbWs.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL} with auth OFF?`); });
-    sbWs.on('message', (raw) => {
+    ws.on('close', () => {
+      clearTimeout(helloTimer);
+      if (sbWs === ws) { sbWs = null; sendQueue.close(); }
+      if (!mismatch) scheduleSbReconnect();
+    });
+    ws.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL} with auth OFF?`); });
+    ws.on('message', (raw) => {
       let m;
       try { m = JSON.parse(raw.toString()); } catch { return; }
+      if (sbWs !== ws) {
+        if (m?.request !== 'Hello' || ws.readyState !== WebSocket.OPEN || mismatch) return;
+        if (m.info?.name !== expectedInstance) {
+          mismatch = true;
+          clearTimeout(helloTimer);
+          log('Streamer.bot does not match zipper-profile.json. Stopping without sending any data to this bot.');
+          ws.terminate();
+          // Finish an earlier save for our own profile before releasing its guard.
+          void saveChain.then(() => process.exit(1));
+          return;
+        }
+        subscribe();
+        return;
+      }
       if (m && m.id != null && !m.event) { sendQueue.reply(m); return; } // request acks: replies to our DoActions, and the Subscribe ack
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       let d = m.data;
@@ -2011,6 +2092,10 @@ function pushUpdate(payload) {
     if (outcome === 'queued') {
       pushOwed = false;
       if (pushRetryTimer) { clearTimeout(pushRetryTimer); pushRetryTimer = null; }
+      if (finalRecovery === 'push') {
+        finalRecovery = null;
+        persist();
+      }
       return;
     }
     lastHash = null;
@@ -2030,7 +2115,8 @@ function payOwedPush() {
 
 // A milestone announcement. Resolves with the send's outcome (see the send queue).
 function announce(text) {
-  return sendJob('Ticker Announce', 'announce', { kind: 'milestone', text, duration: '10' }, announceMatch('milestone', text));
+  const args = { kind: 'milestone', text, duration: '10' };
+  return sendJob('Ticker Announce', 'announce', args, announceMatch(args.kind, args.text, Number(args.duration)));
 }
 
 // ticker:status is ephemeral (never persisted) — it rides the "Ticker Command"
@@ -2039,6 +2125,9 @@ function announce(text) {
 // control page unwraps it. dispatch() below ignores it (echo guard). Its `seq` tells
 // the send queue which broadcast is this status's own. It is built when it is sent.
 let statusSeq = 0;
+// Public connection ids only. Keep several docks across coalesced statuses,
+// in memory only, bounded even if a dock keeps reconnecting.
+const dockProbes = new Set();
 function pushStatus() {
   const seq = ++statusSeq;
   sendJob('Ticker Command', 'status', () => ({ command: '__status', value: JSON.stringify(statusSnapshot(seq)) }), statusMatch(seq));
@@ -2048,6 +2137,7 @@ function statusSnapshot(seq) {
   return {
     type: 'ticker:status',
     seq,
+    dockProbes: [...dockProbes],
     polling,
     url: shownUrl(config.tournamentUrl), // a key in it redacted (row 5.3)
     platform: platformName,
@@ -2070,6 +2160,8 @@ function statusSnapshot(seq) {
     // after a hand edit, or a failed write (rows 5.1 to 5.4); "" otherwise. A good poll
     // and setUrl never clear it.
     configWarning: configWarning(),
+    // Only transient write errors can be retried without a restart.
+    saveRetry: configWarnings.has('write') && !configEditedByHand && !configLoadProblem,
     // A non-fatal fact about the last good poll (row 8.3), every key redacted; "" otherwise.
     pollNotice,
     intervalMs: config.pollIntervalMs,
@@ -2164,10 +2256,9 @@ function dispatch(command, value) {
       const refusal = url && url.startsWith('stub:') ? stubRefusal(url) : null;
       if (refusal) { refuse(refusal); return; }
       if (url === config.tournamentUrl) {
-        // The URL already set, after trimming (row 4.6, a choice left open; see the sprint
-        // notes). The control page's Set button sends setUrl on every click, so this is
-        // not a new tournament: the strip is not blanked (after an auto-stop on a completed
-        // event no poll would come to replace a blank), the result kept and the event's
+        // Even after a deliberate re-apply, the same URL is still the same event (row 4.6).
+        // Keep the strip populated. After an auto-stop on a completed event no poll
+        // would come to replace a blank. The result and the event's
         // state stay, and a poll in flight goes on. While polling it asks for a poll, as
         // pollNow does; with polling off it does nothing but answer.
         if (polling) requestPoll(true);
@@ -2197,22 +2288,24 @@ function dispatch(command, value) {
       lastPayload = blankPayload();
       pushCurrent();
       lastHash = null; // the new URL's first good poll is pushed, whatever it holds
-      if (!config.tournamentUrl) {
-        // ZIP-12: with no URL there is nothing to poll, so clearing it stops polling.
+      if (!config.tournamentUrl || finalRecovery === 'fetch') {
+        // Clearing the URL stops polling. A one-time fetch for the previous
+        // event must not turn polling on for its replacement, either.
         polling = false;
         pollAgain = false;
         disarmPoll();
       }
+      finalRecovery = null;
       persist();
       requestPoll(true); // nothing while polling is off
       pushStatus();
       return;
     }
-    case 'start': startPolling(); return;
+    case 'start': finalRecovery = null; startPolling(); return;
     case 'stop': stopPolling(); return;
     case 'pollNow':
       if (!config.tournamentUrl) { refuse(NO_URL_MESSAGE); return; }
-      if (!polling) { polling = true; autoStopped = null; persist(); }
+      if (!polling || finalRecovery) { polling = true; autoStopped = null; finalRecovery = null; persist(); }
       // Once the gap and any Retry-After allow; the status says when (nextPollAt).
       requestPoll(true);
       pushStatus();
@@ -2261,10 +2354,10 @@ function dispatch(command, value) {
       pushStatus();
       return;
     }
-    // Batched setters — the control page sends ONE of these per button so it
+    // Batched setters — the control page sends at most one per edit so it
     // never fires a burst of DoActions (Streamer.bot bleeds arguments between
     // action invocations that arrive within a few ms, which corrupted the caps
-    // text). Value is a JSON object. The per-field commands above stay for a
+    // text). Value is a JSON patch with the edited fields. The per-field commands above stay for a
     // Stream Deck, where one action fires at a time, and setTopN for chat too (the one
     // setter in Ticker Command's chat list).
     case 'setCaps': {
@@ -2310,12 +2403,18 @@ function dispatch(command, value) {
       pushStatus();
       return;
     case 'setOptions': {
-      // The control page sends all three on every Apply. A changed maxItems or topN
+      // The dock sends only edited fields. A changed maxItems or topN
       // rebuilds the payload from the last result and pushes it at once (applyOptions),
       // as setMaxItems and setTopN do. A new interval is a reschedule through the one
       // next-delay function, so it cannot cut a longer error backoff or a Retry-After
       // short (ZIP-13).
       const o = parseJson(value);
+      // An explicit empty patch retries a failed disk write. Leave the poll timer alone.
+      if (o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === 0) {
+        persist();
+        pushStatus();
+        return;
+      }
       let rebuild = false;
       if (o && typeof o === 'object') {
         if (o.intervalMs !== undefined) config.pollIntervalMs = clampInt(o.intervalMs, MIN_INTERVAL_MS, 3600000, config.pollIntervalMs);
@@ -2335,6 +2434,11 @@ function dispatch(command, value) {
       return;
     }
     case 'status':
+      if (/^dock:[a-f0-9]{32}$/.test(value) && redact(value) === value) {
+        dockProbes.delete(value);
+        dockProbes.add(value);
+        if (dockProbes.size > 32) dockProbes.delete(dockProbes.values().next().value);
+      }
       // The control page asks every 10 s while it is open: a push still owed (Ticker Push
       // was missing and has been added since, with the socket kept open) is paid here.
       payOwedPush();
@@ -2435,13 +2539,17 @@ function acquireGuard() {
     const guard = createServer((socket) => { socket.on('error', () => {}); socket.destroy(); });
     guard.once('error', (err) => {
       if (err.code === 'EADDRINUSE') {
-        log(`Another Zipper sidecar is already running (guard port ${GUARD_PORT} is in use), so this one exits. If none is running, another program holds that port: set ZIPPER_GUARD_PORT to a free one.`);
+        log(`Another Zipper sidecar is already running (guard port ${guardPort} is in use), so this one exits. If none is running, another program holds that port: set ZIPPER_GUARD_PORT to a free one.`);
         process.exit(0);
+      }
+      if (expectedInstance) {
+        log('guard port error: this profile requires its own guard. Stopping.');
+        process.exit(1);
       }
       log(`guard port error: ${err.message} — continuing without the single-instance guard`);
       res();
     });
-    guard.listen(GUARD_PORT, '127.0.0.1', () => { guardHeld = true; guard.on('error', () => {}); res(); });
+    guard.listen(guardPort, '127.0.0.1', () => { guardHeld = true; guard.on('error', () => {}); res(); });
   });
 }
 
@@ -2449,6 +2557,7 @@ async function main() {
   // First, before the guard and the config (row 5.2).
   process.on('uncaughtException', onCrash('an uncaught exception'));
   process.on('unhandledRejection', onCrash('an unhandled promise rejection'));
+  await loadProfile();
   await acquireGuard();
   // From here this instance runs (with the guard port, or without it when the port could
   // not be opened): it trims the log (the line below is the first to, so a log already over
@@ -2461,8 +2570,8 @@ async function main() {
   log(`limits: ${seconds(requestTimeoutMs())} per request, ${seconds(pollDeadlineMs)} per poll, ${seconds(minPollGapMs)} between polls, ${seconds(pushRetryMs)} before an owed push is retried${STUB_ALLOWED ? ' (ZIPPER_ALLOW_STUB=1: the test settings apply)' : ''}`);
   await loadConfig();
   connectSb();
-  startSePolling();
-  if (config.autoStart && config.tournamentUrl) startPolling();
+  // Single-installation mode retains offline polling. A profile waits for its bot.
+  if (!expectedInstance) startPollingServices();
   const shutdown = () => {
     log('shutting down');
     if (pollTimer) clearTimeout(pollTimer);

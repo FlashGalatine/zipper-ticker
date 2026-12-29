@@ -123,7 +123,8 @@ export function loadTickerCases() {
     else {
       const a = r.announce;
       if (!Number.isInteger(a.duration)) throw new Error(`ticker-cases.json, announce "${r.name}": duration is not a whole number`);
-      Object.assign(out, { ret: true, broadcast: '{"type":"ticker:announce","kind":' + jsonStr(a.kind) + ',"text":' + jsonStr(a.text) + ',"duration":' + a.duration + '}' });
+      const tag = a.zipperSendId === undefined ? '' : ',"zipperSendId":' + jsonStr(a.zipperSendId);
+      Object.assign(out, { ret: true, broadcast: '{"type":"ticker:announce","kind":' + jsonStr(a.kind) + ',"text":' + jsonStr(a.text) + ',"duration":' + a.duration + tag + '}' });
     }
     // A run that is part of a gift bomb is handled, not failed: one info line.
     Object.assign(out, logs(out.ret));

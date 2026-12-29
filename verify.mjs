@@ -186,7 +186,7 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { FORBIDDEN_PORTS, REPO_CONFIG_FILES, FENCE_PRELOAD, connectRefusal, listenRefusal, refuseForbiddenPorts, installProcessFence, waitMockUp } from './tools/suite-fence.mjs';
 
 import { detectPlatform, PLATFORMS } from './platforms/index.js';
@@ -604,12 +604,12 @@ function clampCopiesDiffer(sidecarSrc, pageSrc) {
   const pairs = [
     ['caps text', cut(/noteSent\('capstext', caps\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.caps\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setCaps'))],
     ['logo', cut(/noteSent\('capslogo', caps\.logo\.slice\(0, (\d+)\)\);/, pageSrc), cut(/const s = String\(v \?\? ''\)\.trim\(\)\.slice\(0, (\w+)\);/, slice(sidecarSrc, 'function checkLogo(v) {', '\n}\n'))],
-    ['message', cut(/noteSent\('msgtext', m\.text\.slice\(0, (\d+)\)\);/, pageSrc), cut(/config\.message\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setMessage'))],
+    ['message', cut(/noteSent\('msgtext', m\.text\.slice\(0, (\d+)\), id\);/, pageSrc), cut(/config\.message\.text = o\.text\.slice\(0, (\w+)\);/, caseOf('setMessage'))],
   ];
   for (const [what, p, s] of pairs) if (!(p > 0) || p !== s) out.push(`${what}: the page cuts at ${p}, the sidecar at ${s}`);
   // The logo is trimmed before it is cut on both sides: the page trims the box's value, and
   // setCaps hands the logo to checkLogo, which trims, then cuts.
-  if (!pageSrc.includes("const caps = { text: $('capstext').value, logo: $('capslogo').value.trim() };")) out.push('the page does not trim the logo before it cuts it');
+  if (!pageSrc.includes("caps.logo = $('capslogo').value.trim();")) out.push('the page does not trim the logo before it cuts it');
   if (!caseOf('setCaps').includes('const logo = checkLogo(o.logo);')) out.push('setCaps does not read the logo through checkLogo');
   return out;
 }
@@ -801,7 +801,7 @@ async function testDetection() {
         ['the sidecar\'s clampInt rounding down', sidecarSrc.replace('try { n = Math.round(Number(v)); } catch { return fallback; }', 'try { n = Math.floor(Number(v)); } catch { return fallback; }'), pageSrc],
         ['the page\'s topN range at 0 to 50', sidecarSrc, pageSrc.replace('clampInt(o.topN, 0, 100, liveRaw.topn)', 'clampInt(o.topN, 0, 50, liveRaw.topn)')],
         ['the page\'s maxItems range at 1 to 50', sidecarSrc, pageSrc.replace('clampInt(o.maxItems, 1, 100, liveRaw.maxitems)', 'clampInt(o.maxItems, 1, 50, liveRaw.maxitems)')],
-        ['the page\'s message cut at 999', sidecarSrc, pageSrc.replace("noteSent('msgtext', m.text.slice(0, 1000));", "noteSent('msgtext', m.text.slice(0, 999));")],
+        ['the page\'s message cut at 999', sidecarSrc, pageSrc.replace("noteSent('msgtext', m.text.slice(0, 1000), id);", "noteSent('msgtext', m.text.slice(0, 999), id);")],
       ];
       const unchanged = mutations.filter(([, s, p]) => s === sidecarSrc && p === pageSrc).map(([what]) => what);
       const missed = mutations.filter(([, s, p]) => !(s === sidecarSrc && p === pageSrc) && clampCopiesDiffer(s, p).length === 0).map(([what]) => what);
@@ -1987,7 +1987,7 @@ async function testSidecarBlocks() {
       const announce = (kind, text) => ({ type: 'ticker:announce', kind, text, duration: 10 });
       const push = (e, stamp) => out(e.q.enqueue({ name: 'Ticker Push', kind: 'push', args: { tickerPayload: stamp }, match: pushMatch(stampOf(stamp)) }));
       const stat = (e, seq) => out(e.q.enqueue({ name: 'Ticker Command', kind: 'status', args: { command: '__status', value: String(seq) }, match: statusMatch(seq) }));
-      const ann = (e, text) => out(e.q.enqueue({ name: 'Ticker Announce', kind: 'announce', args: { kind: 'milestone', text }, match: announceMatch('milestone', text) }));
+      const ann = (e, text) => out(e.q.enqueue({ name: 'Ticker Announce', kind: 'announce', args: { kind: 'milestone', text, duration: '10' }, match: announceMatch('milestone', text, 10) }));
 
       {
         const e = fake();
@@ -2257,11 +2257,13 @@ async function testSidecarBlocks() {
         const an = ann(n, '50 subs — thank you!');
         await turn();
         n.q.reply(ok(n.sent[0]));
-        for (const d of [announce('sub', '50 subs — thank you!'), announce('milestone', '25 subs — thank you!'), status(1)]) n.q.broadcast(d);
+        const valid = announce('milestone', '50 subs — thank you!');
+        for (const d of [announce('sub', valid.text), announce('milestone', '25 subs — thank you!'), status(1),
+          { ...valid, duration: 8 }, { ...valid, zipperSendId: 'a'.repeat(32) }]) n.q.broadcast(d);
         await turn();
         const annHeld = an.v === null;
         n.q.broadcast(announce('milestone', '50 subs — thank you!')); await turn();
-        check('send queue: only the job\'s own broadcast releases it (a push by its generatedAt, a status by the seq in its value, an announcement by kind and text); a page\'s connect-sync, a page\'s command, another status and a Twitch announcement do not',
+        check('send queue: only the job\'s own broadcast releases it (a push by its generatedAt, a status by the seq in its value, an untagged milestone by kind, text and duration); a page\'s connect-sync, a page\'s command, another status and a Twitch announcement do not',
           stillHeld && a.v === 'queued' && statusHeld && st.v === 'queued' && annHeld && an.v === 'queued',
           JSON.stringify({ stillHeld, push: a.v, statusHeld, status: st.v, annHeld, announce: an.v }));
       }
@@ -2650,8 +2652,8 @@ function testPanelCoreVm() {
       JSON.stringify({ plain: plain.sockets[0]?.url ?? null, flags: [plain.ctx.__ZIPPER_SB_PORT_REFUSED, accept.ctx.__ZIPPER_SB_PORT_REFUSED], events: plain.evs('sb:connection') }));
     // S2: the marker a page reads to know it has this panel-core, not an older copy.
     const marker = plain.ctx.__ZIPPER_PANEL_CORE;
-    check('panel-core (S2): it sets window.__ZIPPER_PANEL_CORE to { api: 2 }, frozen, so a page can tell it from the copy before it (which set none)',
-      marker?.api === 2 && Object.isFrozen(marker), JSON.stringify(marker ?? null));
+    check('panel-core (S2): it sets window.__ZIPPER_PANEL_CORE to the frozen API 3 with its announcement normalizer, so a page can tell it from the copy before it (which set none)',
+      marker?.api === 3 && typeof marker.announcement === 'function' && Object.isFrozen(marker), JSON.stringify(marker ?? null));
   });
 
   // When the refused event comes (the panel-core header): on a page still being parsed,
@@ -2850,9 +2852,52 @@ function testPanelCoreVm() {
     s.broadcast({ type: 'ticker:announce', kind: 'custom', text: 'Hello there', duration: 5 });
     const afterOtherKind = sent('second');
     s.broadcast({ type: 'ticker:announce', kind: 'raid', text: 'Hello there', duration: 8 });
+    const afterOtherDuration = sent('second');
+    s.broadcast({ type: 'ticker:announce', kind: 'raid', text: 'Hello there', duration: 5 });
     const afterEcho = sent('second');
-    check('panel-core send queue (decision 13): a Ticker Announce is released by its echo, the same kind and the trimmed text (whatever the duration, which the action clamps); another text or kind does not release it',
-      !!ann && !afterOtherText && !afterOtherKind && afterEcho, JSON.stringify({ afterOtherText, afterOtherKind, afterEcho }));
+    check('ZIP-27: an untagged request needs the same kind, trimmed text and normalized duration',
+      !!ann && !afterOtherText && !afterOtherKind && !afterOtherDuration && afterEcho,
+      JSON.stringify({ afterOtherText, afterOtherKind, afterOtherDuration, afterEcho }));
+  });
+  // ZIP-27. Use the C# and mock action table as the transport's expected wire
+  // replies too. Explicit texts only — trigger composition is the action's job.
+  vmCase(() => {
+    const rows = loadTickerCases().rows.filter((r) => r.action === 'Ticker Announce' && !r.throw
+      && r.args.text && r.args.text.trim() && r.broadcast && JSON.parse(r.broadcast).type === 'ticker:announce');
+    const wrong = [];
+    for (const r of rows) {
+      const { p, s, sent } = connected();
+      const id = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', r.args);
+      p.ctx.__ZIPPER_SEND_COMMAND('second', 'B');
+      s.deliver({ id, status: 'ok' });
+      const expected = JSON.parse(r.broadcast);
+      s.broadcast({ ...expected, duration: String(expected.duration) });
+      s.broadcast({ ...expected, duration: expected.duration === 30 ? 29 : 30 });
+      if (expected.zipperSendId) s.broadcast({ ...expected, zipperSendId: undefined });
+      s.broadcast({ ...expected, zipperSendId: 'a'.repeat(32) });
+      if (sent('second')) wrong.push('early: ' + r.name);
+      s.broadcast(expected);
+      if (!sent('second')) wrong.push('missed: ' + r.name);
+    }
+    check('ZIP-27: transport waits for C# kind, text, numeric duration and send ID on every explicit table announcement',
+      rows.length >= 25 && !wrong.length, JSON.stringify({ rows: rows.length, wrong }));
+  });
+  vmCase(() => {
+    const { p, s, sent } = connected();
+    const message = { text: 'Finals', kind: 'raid', duration: 8 };
+    const old = { ...message, zipperSendId: '1'.repeat(32) };
+    const fresh = { ...message, zipperSendId: '2'.repeat(32) };
+    const first = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', old);
+    const second = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', fresh);
+    p.ctx.__ZIPPER_SEND_COMMAND('third', 'C');
+    s.deliver({ id: first, status: 'ok' });
+    p.advance(800);
+    s.deliver({ id: second, status: 'ok' });
+    s.broadcast({ type: 'ticker:announce', ...old });
+    s.broadcast({ type: 'ticker:announce', ...message });
+    const held = !sent('third');
+    s.broadcast({ type: 'ticker:announce', ...fresh });
+    check('ZIP-27: a late reply and an untagged lookalike cannot release the retried send', held && sent('third'));
   });
   // The text is trimmed as the C# trims it (String.Trim), not as JavaScript's trim():
   // .NET takes U+0085 (next line), which trim() leaves, and keeps U+FEFF, which trim()
@@ -3817,7 +3862,7 @@ function sidecarEnvProblem(env) {
   const why = connectRefusal(u.hostname.replace(/^\[|\]$/g, ''), Number(u.port || (u.protocol === 'wss:' ? 443 : 80)));
   return why ? `its Streamer.bot address ${url} would be ${why}` : null;
 }
-function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit = false, fenceExpected = false } = {}) {
+function startSidecar(label, env, { allowStub = true, nodeArgs = [], sidecarArgs = [], expectExit = false, fenceExpected = false } = {}) {
   const sc = { label, out: '', err: '', stopping: false, exited: false, code: null, fenceLines: 0 };
   const base = { ...process.env };
   for (const k of Object.keys(base)) if (SHELL_ENV_DROPPED.includes(k.toUpperCase())) delete base[k];
@@ -3825,7 +3870,7 @@ function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit 
   const fullEnv = { ...base, SB_WS_URL: WS_URL, SB_WS_PORT: String(WS_PORT), ...env };
   const problem = sidecarEnvProblem(fullEnv);
   if (problem) throw new Error(`the suite refused to start ${label}: ${problem}`);
-  sc.proc = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, ...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs')], {
+  sc.proc = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, ...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs'), ...sidecarArgs], {
     env: fullEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
@@ -3855,6 +3900,242 @@ function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit 
   };
   sidecars.push(sc);
   return sc;
+}
+
+// ZIP-28/29. Exercise real sidecars against a private endpoint before the usual mock
+// owns it. Both bots can share an instance ID. Only their Hello names differ.
+async function testProfiles() {
+  console.log('\n[0d] Startup and handoff between Streamer.bot profiles');
+  const dir = join(TMP_DIR, 'profiles');
+  await mkdir(dir);
+  const config = join(dir, 'config.json'), profile = join(dir, 'zipper-profile.json');
+  const initial = JSON.stringify({ message: { enabled: true, text: 'Desk A only' } });
+  await writeFile(config, initial);
+  const pin = { instanceName: 'Desk A', guardPort: GUARD_PORT };
+  const env = { ZIPPER_CONFIG: config, ZIPPER_GUARD_PORT: String(GUARD_PORT) };
+  const launch = (label, extra = {}, options = {}) => startSidecar(label, { ...env, ...extra }, { expectExit: true, ...options });
+  const launchArgs = ['--profile-port=' + GUARD_PORT];
+  const hello = (ws, name) => ws.send(JSON.stringify({ request: 'Hello', info: { instanceId: 'clone', name } }));
+  const command = (ws, name, value) => ws.send(JSON.stringify({
+    event: { source: 'General', type: 'Custom' }, data: { type: 'ticker:command', command: name, value },
+  }));
+  let sc, server;
+  const visits = [];
+  try {
+    // A launcher with a required profile may never degrade to a single-bot launch.
+    for (const [label, local, args = launchArgs] of [
+      ['missing profile', null], ['invalid JSON', '{ "instanceName": "private"'],
+      ['blank name', JSON.stringify({ ...pin, instanceName: ' ' })],
+      ['invalid guard', JSON.stringify({ ...pin, guardPort: 65536 })],
+      ['invalid key preference', JSON.stringify({ ...pin, allowEnvKeys: 'true' })],
+      ['launcher port mismatch', JSON.stringify(pin), ['--profile-port=' + SE_GUARD_PORT]],
+    ]) {
+      if (local !== null) await writeFile(profile, local);
+      sc = launch(label, {}, { sidecarArgs: args });
+      await waitFor(() => sc.gone() || sc.out.includes('SB WS error'));
+      check('profile: ' + label + ' stops before a connection or config edit', sc.code === 1 &&
+        sc.out.includes('profile.json') && !sc.out.includes('private') && await readFile(config, 'utf8') === initial);
+      await sc.stop();
+    }
+
+    await writeFile(profile, JSON.stringify(pin));
+    sc = launch('profile guard denied', { ZIPPER_TEST_GUARD_ERROR: 'EACCES' }, { nodeArgs: ['--require', PRELOAD_GUARD_ERROR] });
+    await waitFor(() => sc.gone() || sc.out.includes('SB WS error'));
+    check('profile: a denied guard never runs unprotected, including a manual launch', sc.code === 1 && sc.out.includes('guard port error'));
+    await sc.stop();
+
+    sc = launch('profile handoff', {}, { sidecarArgs: launchArgs });
+    check('profile: waits with its own guard while the bot is unavailable',
+      !!await waitFor(() => sc.out.includes('SB WS error')) && !sc.gone() && await portAnswers(GUARD_PORT));
+    let refusePush = false;
+    server = new WebSocketServer({ port: WS_PORT, host: '127.0.0.1' });
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    server.on('connection', (ws) => {
+      const frames = [];
+      visits.push({ ws, frames });
+      ws.on('message', raw => {
+        const m = JSON.parse(raw.toString());
+        frames.push(m);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (refusePush && m.action?.name === 'Ticker Push') {
+          ws.send(JSON.stringify({ id: m.id, status: 'error', error: 'Ticker Push was not found' }));
+          return;
+        }
+        ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
+        if (m.action?.name === 'Ticker Command') command(ws, m.args.command, m.args.value);
+      });
+    });
+    const first = await waitFor(() => visits[0], 6000);
+    if (!first) throw new Error('The profile sidecar did not retry');
+    command(first.ws, 'setMessageText', 'Other desk');
+    await sleep(300);
+    check('profile: no subscription, status, push or command before Hello',
+      first.frames.length === 0 && await readFile(config, 'utf8') === initial);
+    hello(first.ws, pin.instanceName);
+    const push = await waitFor(() => first.frames.find(f => f.action?.name === 'Ticker Push'));
+    check('profile: a match releases the subscription, status and the original message',
+      first.frames[0]?.request === 'Subscribe' && first.frames.some(f => f.args?.command === '__status') &&
+      push?.args?.tickerPayload.includes('Desk A only') && await readFile(config, 'utf8') === initial);
+    first.ws.terminate();
+    const silent = await waitFor(() => visits[1], 6000);
+    if (!silent) throw new Error('No profile reconnect');
+    command(silent.ws, 'setMessageText', 'Still not identified');
+    const other = await waitFor(() => visits[2], 11000);
+    check('profile: a missing Hello times out without publishing or accepting a command',
+      !!other && silent.frames.length === 0 && await readFile(config, 'utf8') === initial);
+    if (other) {
+      hello(other.ws, 'Desk B');
+      await waitFor(sc.gone, 2000);
+      check('profile: a surviving process stops on the other bot before sending any data',
+        sc.code === 1 && other.frames.length === 0 && !await portAnswers(GUARD_PORT) &&
+        sc.out.includes('profile.json') && !sc.out.includes('Desk B'));
+    }
+    await sc.stop();
+
+    // Complete a real stub poll after A disconnects. B's Hello forces the
+    // surviving sidecar to exit, taking its in-memory owed push with it.
+    const hold = join(dir, 'hold');
+    await writeFile(hold, '');
+    await writeFile(join(dir, 'final.json'), JSON.stringify({
+      tournamentName: 'Desk A final', state: 'completed', stubHoldFile: TMP_REL + '/profiles/hold',
+      matches: [], standings: [{ placement: 1, name: 'Winner A' }],
+    }));
+    await writeFile(config, JSON.stringify({
+      autoStart: true, autoSchedule: true, tournamentUrl: 'stub:' + TMP_REL + '/profiles/final.json',
+    }));
+    const before = visits.length;
+    sc = launch('profile completing offline', {}, { sidecarArgs: launchArgs });
+    const active = await waitFor(() => visits[before]);
+    if (!active) throw new Error('No initial connection for the final');
+    hello(active.ws, pin.instanceName);
+    if (!await waitFor(() => sc.out.includes('stub: holding the poll'))) throw new Error('Final poll did not start');
+    active.ws.terminate();
+    const next = await waitFor(() => visits[before + 1], 6000);
+    if (!next) throw new Error('No handoff for the final');
+    await rm(hold);
+    if (!await waitFor(() => sc.out.includes('polling auto-stopped'))) throw new Error('Final poll did not complete');
+    hello(next.ws, 'Desk B');
+    await waitFor(sc.gone, 2000);
+    check('profile: offline completion keeps restart intent without sending the final to the other bot',
+      sc.code === 1 && !next.frames.length && (await readJsonFile(config))?.autoStart === true);
+    await sc.stop();
+    sc = launch('profile returning to final', {}, { sidecarArgs: launchArgs });
+    const back = await waitFor(() => visits[before + 2]);
+    if (!back) throw new Error('No connection after the handoff');
+    hello(back.ws, pin.instanceName);
+    const final = await waitFor(() => back.frames.find(f => f.action?.name === 'Ticker Push'));
+    check('profile: the original bot gets the final on restart and the confirmed push clears restart intent',
+      final?.args?.tickerPayload.includes('Winner A') &&
+      !!await waitFor(async () => (await readJsonFile(config))?.autoStart === false));
+    await sc.stop();
+
+    // A refused final is still owed across a second restart, even when the
+    // operator turned off scheduling after the original automatic stop.
+    const finalUrl = 'stub:' + TMP_REL + '/profiles/final.json';
+    const latest = bot => {
+      const status = bot.frames.findLast(f => f.args?.command === '__status');
+      return status && JSON.parse(status.args.value);
+    };
+    const returnToA = async label => {
+      const index = visits.length;
+      sc = launch(label, {}, { sidecarArgs: launchArgs });
+      const bot = await waitFor(() => visits[index]);
+      if (!bot) throw new Error('No connection for ' + label);
+      hello(bot.ws, pin.instanceName);
+      return bot;
+    };
+    await writeFile(config, JSON.stringify({ autoStart: true, autoSchedule: true, tournamentUrl: finalUrl }));
+    refusePush = true;
+    const refused = await returnToA('profile refused final');
+    if (!await waitFor(() => latest(refused)?.auto.stopped === 'completed' &&
+      refused.frames.some(f => f.action?.name === 'Ticker Push'))) throw new Error('No refused final');
+    command(refused.ws, 'setAutoSchedule', 'off');
+    const owed = await waitFor(async () => {
+      const c = await readJsonFile(config);
+      return c?.autoSchedule === false && c;
+    });
+    check('profile: a refused final keeps its own restart intent after scheduling is disabled',
+      owed?.autoStart === true && owed.retryFinal === true);
+    const handoff = visits.length;
+    refused.ws.terminate();
+    const wrong = await waitFor(() => visits[handoff], 6000);
+    if (!wrong) throw new Error('No handoff for refused final');
+    hello(wrong.ws, 'Desk B');
+    await waitFor(sc.gone, 2000);
+    check('profile: the refused final never reaches another bot', sc.code === 1 && !wrong.frames.length);
+    await sc.stop();
+
+    const again = await returnToA('profile refused again');
+    await waitFor(() => again.frames.some(f => f.action?.name === 'Ticker Push'));
+    await waitFor(() => latest(again)?.lastPollAt);
+    await sc.stop();
+    const retained = await readJsonFile(config);
+    check('profile: a second refusal does not lose the retry or arm a regular poll',
+      retained?.autoStart === true && retained.retryFinal === true && latest(again)?.polling === false);
+    refusePush = false;
+    const recovered = await returnToA('profile recovering with scheduling off');
+    const delivered = await waitFor(() => recovered.frames.find(f => f.args?.tickerPayload?.includes('Winner A')));
+    await waitFor(async () => (await readJsonFile(config))?.autoStart === false);
+    const disk = await readJsonFile(config);
+    check('profile: queueing the recovered final stops polling even with scheduling disabled',
+      !!delivered && latest(recovered)?.polling === false && latest(recovered)?.auto.stopped === 'completed' &&
+      !latest(recovered)?.nextPollAt && disk?.autoStart === false && disk.autoSchedule === false && !disk.retryFinal);
+    await sc.stop();
+
+    // Stop and a different URL both cancel an owed final. Ordinary automatic
+    // startup with scheduling disabled still polls a completed event.
+    for (const [name, value] of [['stop', ''], ['setUrl', 'stub:' + TMP_REL + '/profiles/other.json']]) {
+      await writeFile(config, JSON.stringify(owed));
+      refusePush = true;
+      const bot = await returnToA('cancel final by ' + name);
+      if (!await waitFor(() => bot.frames.some(f => f.action?.name === 'Ticker Push'))) throw new Error('No final to cancel');
+      command(bot.ws, name, value);
+      const cancelled = await waitFor(async () => {
+        const c = await readJsonFile(config);
+        return c?.autoStart === false && !c.retryFinal && (name === 'stop' || c.tournamentUrl === value);
+      });
+      check('profile: ' + name + ' cancels final recovery across restarts', !!cancelled);
+      await sc.stop();
+    }
+    refusePush = false;
+    await writeFile(config, JSON.stringify({ autoStart: true, autoSchedule: false, tournamentUrl: finalUrl }));
+    const continuous = await returnToA('profile regular start with scheduling off');
+    const running = await waitFor(() => latest(continuous)?.nextPollAt && latest(continuous));
+    await sc.stop();
+    const saved = await readJsonFile(config);
+    check('profile: normal polling with scheduling disabled stays on', running?.polling === true &&
+      running.auto.stopped === null && saved?.autoStart === true && !saved.retryFinal);
+
+    // No external requests. The stand-in records only the host chosen by the
+    // adapter. Start polling on launch to test that polling also waits for Hello.
+    for (const [label, local, host] of [
+      ['default', pin, 'challonge.com'],
+      ['opt-in', { ...pin, allowEnvKeys: true }, 'api.challonge.com'],
+    ]) {
+      const fake = 'zipverify-synthetic-machine-key';
+      const requestLog = join(dir, label + '.log');
+      await writeFile(config, JSON.stringify({ autoStart: true, tournamentUrl: 'https://challonge.com/blko42' }));
+      await writeFile(profile, JSON.stringify(local));
+      const index = visits.length;
+      sc = launch('profile keys ' + label, { CHALLONGE_API_KEY: fake, ZIPPER_TEST_FAKE_FETCH_LOG: requestLog },
+        { nodeArgs: ['--require', PRELOAD_FAKE_FETCH] });
+      const bot = await waitFor(() => visits[index]);
+      if (!bot) throw new Error('No connection for profile keys');
+      await sleep(180);
+      check('profile: no polling before the matching Hello (' + label + ')', !existsSync(requestLog) && !bot.frames.length);
+      hello(bot.ws, pin.instanceName);
+      const requested = await waitFor(async () => (await readJsonFile(requestLog))?.host);
+      check('profile: machine key ' + label + ' selects ' + host + ' without persisting or logging it',
+        requested === host && !sc.out.includes(fake) && !(await readFile(config, 'utf8')).includes(fake), requested);
+      await sc.stop();
+    }
+  } finally {
+    if (sc) await sc.stop();
+    if (server) {
+      for (const ws of server.clients) ws.terminate();
+      await new Promise(r => server.close(r));
+    }
+  }
 }
 
 const isStatus = (d) => d && d.type === 'ticker:command' && d.command === '__status';
@@ -4188,6 +4469,7 @@ async function testSidecar() {
   // This sidecar is stopped here, so only the milestone sidecar of section 7 can
   // answer there.
   await sc.stop();
+  await testDockPatches(client);
   await testConfigRanges(client);
   await testStubAtTheRead(client);
   await testPollLoop(client);
@@ -4480,6 +4762,81 @@ async function testCommandRanges(since, mark, cmd) {
 }
 
 // ── 6d. Every range: the config path, read back from the saved config.json ───
+
+// ZIP-26. The browser suite checks the exact packets. Replay those patches against a
+// separate sidecar here, including a refused write and a restart from the actual file.
+async function testDockPatches(client) {
+  const path = join(TMP_DIR, 'dock-patches.json');
+  const opts = { ZIPPER_CONFIG: path, ZIPPER_GUARD_PORT: String(GUARD_PORT) };
+  const logo = '/zipper-overlay/logo.png';
+  const initial = { tournamentUrl: null, autoStart: false, pollIntervalMs: 65500, maxItems: 42, topN: 8,
+    caps: { text: 'Saved', logo }, message: { text: 'Saved line', enabled: false } };
+  await writeFile(path, JSON.stringify(initial));
+  const mark = () => client.events.length;
+  let at = mark();
+  const sc = startSidecar('dock patch sidecar', opts);
+  const since = sinceOn(client, sc);
+  const send = async (command, fields, matches) => {
+    const start = mark();
+    client.ws.send(JSON.stringify({ request: 'DoAction', id: 'dock-' + start, action: { name: 'Ticker Command' },
+      args: { command, value: command === 'status' ? fields : JSON.stringify(fields) } }));
+    const event = await since(start, (d) => isStatus(d) && matches(parseStatus(d)));
+    return event && parseStatus(event);
+  };
+  try {
+    const up = await since(at, isStatus);
+    check('ZIP-26: disposable sidecar loaded original settings', !!up && parseStatus(up).intervalMs === 65500);
+    const first = 'dock:' + 'a'.repeat(32);
+    const second = 'dock:' + 'b'.repeat(32);
+    await send('status', first, () => true);
+    await send('status', second, () => true);
+    const probes = await send('status', first + ' unwanted', () => true);
+    check('ZIP-26: status carries only well-formed connection probes from both docks',
+      JSON.stringify(probes?.dockProbes) === JSON.stringify([first, second]));
+    const limit = await send('setOptions', { maxItems: 17 }, (s) => s.maxItems === 17);
+    const top = await send('setOptions', { topN: 4 }, (s) => s.topN === 4);
+    check('ZIP-26: ordinary updates still acknowledge both connection probes',
+      JSON.stringify(top?.dockProbes) === JSON.stringify([first, second]));
+    const cap = await send('setCaps', { text: 'Draft' }, (s) => s.caps?.text === 'Draft');
+    const msg = await send('setMessage', { enabled: true }, (s) => s.message?.enabled);
+    const saved = await savedConfig(path, (c) => c.message?.enabled);
+    check('ZIP-26: Top N, caption and toggle preserve 65,500 ms, the other writer’s limit, logo and line on disk',
+      !!limit && !!top && !!cap && !!msg && saved?.pollIntervalMs === 65500 && saved.maxItems === 17 && saved.topN === 4
+        && saved.caps?.text === 'Draft' && saved.caps.logo === logo && saved.message?.enabled === true && saved.message.text === 'Saved line',
+      JSON.stringify(saved));
+    const bad = await send('setCaps', { logo: 'file:///refused.png' }, (s) => !!s.commandNotice);
+    const fixed = await send('setCaps', { logo: '/fixed.png' }, (s) => s.caps?.logo === '/fixed.png');
+    check('ZIP-26: a refused logo keeps the last good logo, a correction leaves the caption intact',
+      bad?.caps?.logo === logo && fixed?.caps?.text === 'Draft' && !fixed.commandNotice);
+    await send('setCaps', { text: '' }, (s) => s.caps?.text === '');
+    await send('setMessage', { text: '' }, (s) => s.message?.text === '');
+    const cleared = await savedConfig(path, (c) => c.message?.text === '' && c.caps?.text === '');
+    check('ZIP-26: explicit clears survive on disk without clearing the logo or disabling the message',
+      cleared?.caps?.text === '' && cleared.caps.logo === '/fixed.png' && cleared.message?.text === '' && cleared.message.enabled === true);
+    // An existing directory cannot be opened as the sidecar's temp file. Remove only
+    // this test's empty directory and retry without replaying any stale dock fields.
+    const tmp = path + '.tmp';
+    await mkdir(tmp);
+    let failed;
+    try {
+      failed = await send('setOptions', { topN: 2 }, (s) => /could not be saved/.test(s.configWarning));
+    } finally { await rm(tmp, { recursive: true }); }
+    const old = await readJsonFile(path);
+    const retry = await send('setOptions', {}, (s) => s.topN === 2 && !s.configWarning);
+    const next = await savedConfig(path, (c) => c.topN === 2);
+    check('ZIP-26: failed write can be retried without restating any settings',
+      failed?.saveRetry === true && failed.topN === 2 && old?.topN === 4 && retry?.saveRetry === false && next?.topN === 2);
+  } finally { await sc.stop(); }
+  at = mark();
+  const reloaded = startSidecar('dock patch reload', opts);
+  try {
+    const event = await sinceOn(client, reloaded)(at, isStatus);
+    const s = event && parseStatus(event);
+    check('ZIP-26: new process reloads all edits, clears and untouched fields from disk',
+      s?.intervalMs === 65500 && s.maxItems === 17 && s.topN === 2 && s.caps?.text === '' && s.caps.logo === '/fixed.png'
+        && s.message?.enabled === true && s.message.text === '' && !s.configWarning, JSON.stringify(s));
+  } finally { await reloaded.stop(); }
+}
 
 async function testConfigRanges(client) {
   console.log('\n[6d] every range on the config path (at and past both ends), read back from the saved config');
@@ -8282,7 +8639,7 @@ async function testConfigSafety() {
     const st2 = await s.after('setCapsText', '@AgainAfterHandEdit', (x) => x.caps?.text === '@AgainAfterHandEdit');
     await sleep(500);
     check('row 5.4: a milestone added to config.json by hand while the sidecar runs survives the next commands (the file keeps the hand edit, byte for byte), and the status carries the configWarning',
-      !!own && st?.configWarning === CONFIG_MSG.handEdit && st2?.configWarning === CONFIG_MSG.handEdit && readFileSync(b.cfg, 'utf-8') === handText,
+      !!own && st?.saveRetry === false && st2?.saveRetry === false && st.configWarning === CONFIG_MSG.handEdit && st2?.configWarning === CONFIG_MSG.handEdit && readFileSync(b.cfg, 'utf-8') === handText,
       JSON.stringify({ ownSave: !!own, configWarning: st?.configWarning, kept: readFileSync(b.cfg, 'utf-8') === handText }));
     await s.sc.stop();
     b.remove();
@@ -8880,7 +9237,7 @@ async function testConfigHeld({ box, startIn, logOf, client, goodCfg }) {
     const stopped = await s.after('setCapsText', '@AfterHandEdit', (x) => (x.configWarning || '').includes(CONFIG_MSG.handEdit), 4000);
     const tmpGone = await waitFor(() => !existsSync(b.tmp), 2000, 25);
     check('R3: once a save has written config.json whole again, a save that stops for a hand edit removes its temp file (config.json.tmp is kept only while config.json may be cut short), and the edit is kept',
-      !!stopped && !!tmpGone && readFileSync(b.cfg, 'utf-8') === handText, JSON.stringify({ stopped: !!stopped, tmp: existsSync(b.tmp), kept: readFileSync(b.cfg, 'utf-8') === handText }));
+      stopped?.saveRetry === false && !!tmpGone && readFileSync(b.cfg, 'utf-8') === handText, JSON.stringify({ stopped: !!stopped, tmp: existsSync(b.tmp), kept: readFileSync(b.cfg, 'utf-8') === handText }));
     await s.sc.stop();
     b.remove();
   }
@@ -9604,7 +9961,7 @@ function testDocsSweep() {
       refetch: row('setMaxItems').includes('fetched again too when that result was cut short (`cutShort`)') && row('setTopN').includes('single-field; for Stream Deck and chat')
         && row('setTopN').includes('when it is switched on while that result was cut short (`cutShort`)'),
       chat: same(chatCs, ['start', 'stop', 'pollNow', 'status', 'setTopN']) && same(ticks(chatSaid), chatCs),
-      oneRequest: protocol.includes('each control (button or checkbox) sends exactly **one**') && protocol.includes('Persistent message) carry them as one JSON value;')
+      oneRequest: protocol.includes('each control (button or checkbox) sends at most **one**') && protocol.includes('Persistent message) carry them as one JSON value;')
         && !protocol.includes('each control button sends exactly **one** command'),
       // setMaxItems' and setTopN's ranges as their cases clamp them (the gate of 2026-11-28).
       ranges: (() => {
@@ -9629,7 +9986,7 @@ function testDocsSweep() {
     const queueMax = first(/const ANNOUNCE_QUEUE_MAX = (\d+);/, tickerJs);
     const textMax = first(/text: a\.text\.trim\(\)\.slice\(0, (\d+)\)/, tickerJs);
     const seTexts = [...between(sidecar, 'const SE_METRICS = {', '\n};').matchAll(/text: \(n\) => `([^`]*)`/g)].map((m) => m[1].replace('${n}', 'N'));
-    const duration = first(/sendJob\('Ticker Announce', 'announce', \{ kind: 'milestone', text, duration: '(\d+)' \}/, sidecar);
+    const duration = first(/const args = \{ kind: 'milestone', text, duration: '(\d+)' \};/, sidecar);
     const argNames = [...csCode('ticker-announce.cs').matchAll(/\bArg\("(\w+)"\)/g)].map((m) => m[1]);
     const st = /clampInt\(f\.status, (\d+), (\d+), (\d+)\)/.exec(sidecar) || [];
     const err = between(protocol, '## ticker:error', '## Test hook');
@@ -9698,7 +10055,9 @@ function testDocsSweep() {
     const mockWs = first(/const WS_PORT = Number\(process\.env\.SB_WS_PORT\) \|\| (\d+);/, mockSrc);
     const lang = 'https://challonge.com/fr/blko42';
     const docs = {
-      tested: readme.includes('(tested on 1.0.4 and 1.0.7 as of Zipper 1.0.14; later releases were checked against a mock of Streamer.bot, and the actions in this version have been compiled only against a stand-in, not yet in Streamer.bot)'),
+      tested: readme.includes('Zipper 1.0.14 was tested on Streamer.bot 1.0.4 and 1.0.7.') &&
+        readme.includes('The automated C# suite uses a stand-in. Verify the installed actions in Streamer.bot before going on air.') &&
+        readme.includes('zipper-profile.json') && readme.includes('--profile-port=7496') && readme.includes('REQUIRE_PROFILE'),
       exception: readme.includes('the one exception, just after a restart, before the bracket has been fetched once: with polling off, or with polling on while the first poll is under way or the bracket site keeps failing')
         && readme.includes('(except just after a restart, before the bracket has been fetched once, as described above)') && !readme.includes('just after a restart with polling off'),
       noSidecar: labels.every((l) => controlHtml.includes(l))
@@ -9934,7 +10293,7 @@ function testDocsSweep() {
   // handler's ticker:command filter names the real echo-loop guard. The sidecar's status
   // comes back as a ticker:command "__status" and passes the filter; dispatch() drops it.
   {
-    const handler = between(sidecar, "sbWs.on('message', (raw) => {", "if (d.type !== 'ticker:command') return;");
+    const handler = between(sidecar, "ws.on('message', (raw) => {", "if (d.type !== 'ticker:command') return;");
     const comment = flat(handler.split('\n').filter((l) => /^\s*\/\//.test(l)).slice(-4).map((l) => l.replace(/^\s*\/\/\s?/, '')).join(' '));
     check('finding 23 (Sprint 12 review): the comment over the ticker:command filter says the sidecar\'s status comes back as a ticker:command "__status" that passes the filter, and that dispatch()\'s __status check is the echo-loop guard; it no longer calls the status a ticker:status broadcast',
       !!handler && comment.includes('__status') && comment.includes('dispatch()') && comment.includes('echo-loop guard') && !/ticker:status broadcasts/.test(handler),
@@ -10058,7 +10417,7 @@ function testDocsSweep() {
         && between(sidecar, 'function pushUpdate(payload) {', '\n}\n').includes('if (seq !== pushSeq) return; // a newer push has been made: its outcome counts, not this one\'s\n    pushSettled = true;')
         && caseBody('status').includes('payOwedPush();\n      pushStatus();')
         && protocol.includes(`it is pushed again ${retryS} s after that outcome, and on the next \`status\` command, which the control page sends every ${probeS} s; until a push is queued, that repeats (on each \`status\`, and ${retryS} s after each outcome that leaves it owed, unless the ${retryS} s from an earlier one are still running), and "Ticker Push not found" is still logged only once. A push is never sent again on top of one still on its way: a \`status\`, or the ${retryS} s, that comes while the newest push still waits for its outcome (up to ${sec(valueOf(sidecar, 'SEND_OUTCOME_MS'))} s) sends nothing, since that push carries the whole payload; if it too ends any way but queued, the push stays owed.`)
-        && protocol.includes('| `status` | — | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see')
+        && protocol.includes('| `status` | optional connection probe ID | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see')
         && !protocol.includes('that repeats (every 30 s, and on each `status`)'),
       platformsExact: !!platformList && same(ticks(platformList).sort(), PLATFORMS.map((p) => p.name).sort()),
       stubEnv: !!stubGate && protocol.includes(`With \`${stubGate[1]}=${stubGate[2]}\` a stub file may also name a hold file`),
@@ -10283,7 +10642,9 @@ function testDocsSweep() {
         && !setupText.includes('can reach the server was not checked'),
       // Round 1's doc lines. The stop row: a poll under way that comes back completed is not an
       // auto-stop (afterPoll returns before it once polling is off, and stop clears it).
-      stop: sidecar.includes('function afterPoll() {\n  waitingUntil = null;\n  if (!polling) return;\n  if (config.autoSchedule && !consecutiveErrors && eventState === \'completed\') {')
+      stop: sidecar.includes('function afterPoll() {\n  waitingUntil = null;\n  if (!polling) return;')
+        && between(sidecar, 'function afterPoll() {', '\n}\n').includes("if (!consecutiveErrors && (finalRecovery === 'fetch' || (config.autoSchedule && eventState === 'completed'))) {")
+        && between(sidecar, 'function stopPolling() {', '\n}\n').includes('finalRecovery = null;')
         && between(sidecar, 'function stopPolling() {', '\n}\n').includes('autoStopped = null;')
         && stopRow.includes('its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`).'),
       // A ticker:command whose command or value cannot be read as text: ignored, logged, no status.
@@ -10332,6 +10693,7 @@ try {
   testDocsSweep();
   await testFence();
   testRenderFixture();
+  await testProfiles();
   await startMock();
   await testPanelCore();
   await testMock();

@@ -45,7 +45,9 @@
   .row { display:flex; gap:8px; align-items:flex-end; }
   .row > div { flex:1 1 auto; }
   button { padding:7px 14px; border:1px solid var(--edge); border-radius:6px; background:#232a35; color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
-  button:hover { border-color: var(--acc); }
+  button:hover:not(:disabled) { border-color: var(--acc); }
+  button:disabled { cursor: default; opacity: .55; }
+  #settings-note { color: var(--acc); margin: 8px 0; font-size: 12px; }
   button.primary { background:var(--acc); color:#14171c; border-color:var(--acc); }
   button.danger { border-color: var(--bad); color: var(--bad); background:transparent; }
   .btns { display:flex; gap:8px; margin-top:10px; }
@@ -67,6 +69,8 @@
 <h1><span class="dot"></span>Zipper — Tournament Ticker</h1>
 <div class="sub">Ticker Command → sidecar · needs the sidecar running (<code>npm run sidecar</code>)</div>
 <div id="sb-note" class="warn" role="status"></div>
+<div id="settings-note" role="status">Waiting for current settings. You can type now. If this persists, check the sidecar version.</div>
+<div class="hint">Apply sends new edits first. Apply again with no new edits to retry marked fields. Press Esc in a field to discard its draft.</div>
 <div id="sidecar-note" class="warn">
   ⚠ <b>The Zipper sidecar isn't responding.</b> Streamer.bot is connected (announcements still work),
   but <b>Start / Poll / Stop / Options / end-cap / message</b> buttons do nothing until the sidecar is running.
@@ -98,7 +102,7 @@
   <div class="row">
     <div>
       <label for="interval">Poll interval (seconds, min 15)</label>
-      <input type="number" id="interval" min="15" max="3600" value="30">
+      <input type="number" id="interval" step="0.001" min="15" max="3600" value="30">
     </div>
     <div>
       <label for="maxitems">Max ticker items</label>
@@ -155,11 +159,13 @@
     </div>
     <button class="primary" id="btn-announce">Send</button>
   </div>
+  <div class="page-note" id="ann-note" role="status"></div>
 </fieldset>
 
 <fieldset>
   <legend>Status</legend>
   <div class="status" id="status"><span class="dim">waiting for sidecar…</span></div>
+  <button id="btn-retry" hidden>Retry failed save</button>
   <div class="page-note" id="page-note" role="status"></div>
   <div class="preview" id="preview"><span class="dim">no ticker payload yet</span></div>
 </fieldset>
@@ -178,10 +184,8 @@
   //                  can connect, so the page says the file did not load. The body
   //                  starts with class "offline" for this case; a panel-core that
   //                  loads sets that class itself. Checked once, at start.
-  //   oldCore        the panel-core.js that loaded sets no __ZIPPER_PANEL_CORE: an older
-  //                  copy, kept by OBS or the browser. It raises none of the sb:* events
-  //                  the lines below need, so the page says to reload. Checked once, at
-  //                  start.
+  //   oldCore        an older panel-core.js kept by OBS or the browser lacks the
+  //                  announcement helper. The oldest copies also lack sb:* events.
   //   portRefused    panel-core refused this page's ?sbport and connected to nothing
   //                  (its __ZIPPER_SB_PORT_REFUSED, or sb:connection's reason)
   //   offline        the socket is closed: "Streamer.bot offline"
@@ -208,11 +212,10 @@
   const HEARTBEAT_MS = 3000;
   const PROBE_MS = 10000;
   const link = {
-    // An older panel-core.js sends, but returns true and not a request id, and raises no
-    // sb:* event. Only a copy that loaded is named: with none, there is nothing to name.
+    // Only warn about the version of a file that actually loaded.
     noCore: typeof window.__ZIPPER_DO_ACTION !== 'function',
     oldCore: typeof window.__ZIPPER_DO_ACTION === 'function'
-      && !(window.__ZIPPER_PANEL_CORE && window.__ZIPPER_PANEL_CORE.api >= 2),
+      && !(window.__ZIPPER_PANEL_CORE && window.__ZIPPER_PANEL_CORE.api >= 3),
     portRefused: window.__ZIPPER_SB_PORT_REFUSED === true,
     connected: null,          // null until the socket first opens or closes
     missing: new Set(),       // actions Streamer.bot says it does not have
@@ -276,7 +279,7 @@
   function clearHeartbeat() { if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; } }
   function armHeartbeat() {
     clearHeartbeat();
-    heartbeatTimer = setTimeout(() => { heartbeatTimer = null; link.sidecarSilent = true; showBanner(); }, HEARTBEAT_MS);
+    heartbeatTimer = setTimeout(() => { heartbeatTimer = null; link.sidecarSilent = true; awaitSettings(); showBanner(); }, HEARTBEAT_MS);
   }
   function noteSidecarAlive() { link.sidecarSilent = false; clearHeartbeat(); }
 
@@ -284,13 +287,14 @@
   // starts with the answer (or with no answer in 800 ms) and lasts ECHO_WAIT_MS. When it
   // runs out the page says "did not answer" and keeps the request as late: an echo that
   // still comes ends it, so the Announce box still clears and a Ticker Command's echo
-  // still arms the heartbeat. A ticker:error ends the waits the same way, without "did
-  // not answer": its own line says what went wrong. Only the newest LATE_MAX late
+  // still arms the heartbeat. A ticker:error suppresses "did not answer".
+  // It cannot identify an announcement or switch request, so their
+  // original deadlines still apply. Only the newest LATE_MAX late
   // requests are kept, and none outlives a reconnect.
   const LATE_MAX = 16;
   const awaitingEcho = new Map(); // id → { action, command, value, text, probe, timer, late }
   const probeIds = new Set();     // ids of status probes, which are not clicks
-  // An older panel-core.js (link.oldCore) gives true for every request, not its id, and
+  // A pre-API 2 panel-core.js gives true for every request, not its id, and
   // raises no answer. Each such request is kept under an id of the page's own, so one
   // does not take another's place. Its wait for the echo starts when the current
   // panel-core's sb:action-timeout would come (NO_ANSWER_MS, its 800 ms).
@@ -304,6 +308,7 @@
       if (probeIds.size > 64) probeIds.delete(probeIds.values().next().value);
     }
     if (key !== id) setTimeout(() => startEchoWait(key), NO_ANSWER_MS);
+    return key;
   }
   function markLate(id) {
     const e = awaitingEcho.get(id);
@@ -316,7 +321,19 @@
   function startEchoWait(id) {
     const e = awaitingEcho.get(id);
     if (!e || e.timer || e.late) return;
-    e.timer = setTimeout(() => { e.timer = null; markLate(id); link.noAnswer.add(e.action); showBanner(); }, ECHO_WAIT_MS);
+    e.timer = setTimeout(() => {
+      e.timer = null;
+      markLate(id);
+      // No echo means no heartbeat will run. Retire only this click and ask
+      // for a fresh snapshot. A later click has its own id and wait.
+      if (pendingBox(id)) {
+        revertBoxesOf(new Set([id]));
+        probe();
+      }
+      if (e.untagged) noteUntagged(e);
+      else if (!e.suppressNoAnswer) link.noAnswer.add(e.action);
+      showBanner();
+    }, ECHO_WAIT_MS);
   }
   function endEchoWait(id) {
     const e = awaitingEcho.get(id);
@@ -330,9 +347,6 @@
     for (const [id, e] of awaitingEcho) if (e.late && match(e)) return [id, e];
     return null;
   }
-  // Trimmed as JavaScript and the C# actions both trim: U+0085, which only .NET takes,
-  // as well. The text kept to match an echo is then the text the action broadcasts.
-  const trimText = (s) => String(s ?? '').replace(/^[\s\u0085]+|[\s\u0085]+$/g, '');
 
   // One command per click. Returns its request id, or false when it was not sent.
   const send = (command, value) => {
@@ -343,14 +357,48 @@
       return false;
     }
     if (clickNote) { clickNote = ''; showNotes(); }
-    track(id, { action: 'Ticker Command', command: String(command), value: value == null ? '' : String(value), probe: false });
-    return id;
+    return track(id, { action: 'Ticker Command', command: String(command), value: value == null ? '' : String(value), probe: false });
   };
-  // The status probe: on every (re)connect, and every PROBE_MS while the page is open.
+  function newSendId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // A snapshot already queued when this socket opened cannot contain this
+  // connection's id. Keep the same id on periodic probes, even across a sidecar restart.
+  let dockProbe = '';
   const probe = () => {
-    const id = window.__ZIPPER_SEND_COMMAND ? window.__ZIPPER_SEND_COMMAND('status') : false;
-    if (id) track(id, { action: 'Ticker Command', command: 'status', value: '', probe: true });
+    const id = window.__ZIPPER_SEND_COMMAND ? window.__ZIPPER_SEND_COMMAND('status', dockProbe) : false;
+    if (id) track(id, { action: 'Ticker Command', command: 'status', value: dockProbe, probe: true });
   };
+
+  // ZIP-26: never take settings from placeholders or the previous connection.
+  // Leave the text boxes editable and the probe, poll, stop and announcement paths open.
+  const setters = ['btn-seturl', 'autosched', 'btn-opts', 'btn-caps', 'btn-msg', 'msgon'];
+  function awaitSettings() {
+    // A missed heartbeat can lose an instant toggle even if the socket stayed
+    // open. Let the next live snapshot supply both switches. Keep typed drafts.
+    revertBoxesOf(new Set(boxRequest.values()));
+    for (const id of setters) $(id).disabled = true;
+    $('settings-note').hidden = false;
+    $('btn-retry').hidden = true;
+  }
+  function validSettings(s) {
+    const inside = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+    return s?.type === 'ticker:status' && typeof s.polling === 'boolean'
+      // Older snapshots omit some diagnostics. Check their types before rendering
+      // anything or letting a malformed notice unlock the form.
+      && (s.seq === undefined || (Number.isSafeInteger(s.seq) && s.seq > 0))
+      && (s.saveRetry === undefined || typeof s.saveRetry === 'boolean')
+      && [s.platform, s.lastError, s.commandNotice, s.actionNotice, s.configWarning, s.pollNotice, s.se?.lastError]
+        .every((v) => v == null || typeof v === 'string')
+      && [s.lastPollAt, s.auto?.waitingUntil, s.auto?.startAt]
+        .every((v) => v == null || typeof v === 'string' || Number.isFinite(v))
+      && (s.url === null || typeof s.url === 'string')
+      && inside(s.intervalMs, 15000, 3600000) && inside(s.maxItems, 1, 100) && inside(s.topN, 0, 100)
+      && typeof s.caps?.text === 'string' && typeof s.caps.logo === 'string'
+      && typeof s.message?.text === 'string' && typeof s.message.enabled === 'boolean'
+      && typeof s.auto?.enabled === 'boolean';
+  }
 
   // ── Edits kept (ZIP-03) ────────────────────────────────────────────────────────
   // A field is dirty from its first input until a status carries the value its own Apply
@@ -361,18 +409,27 @@
   // its send stays dirty. Dirty fields are marked, and Esc puts the live value back. A
   // logo the sidecar refuses stays dirty, and the status line says why.
   const FIELDS = ['url', 'interval', 'maxitems', 'topn', 'capstext', 'capslogo', 'msgtext', 'msgon', 'autosched'];
-  const dirty = new Map(); // field id → the send that settles it, { box, expect }, or null before one
+  const dirty = new Map(); // field id → the send that settles it, { box, expect, request }, or null before one
   const live = {};         // field id → what the last status put in the box
   const liveRaw = { interval: 30000, maxitems: 20, topn: 0 }; // the same in the status's own terms
   const boxValue = (id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value);
   const setBox = (id, v) => { if ($(id).type === 'checkbox') $(id).checked = !!v; else $(id).value = v; };
   for (const id of FIELDS) live[id] = boxValue(id);
 
-  function markDirty(id) { if (!dirty.has(id)) dirty.set(id, null); $(id).classList.add('dirty'); }
+  function markDirty(id) { dirty.set(id, null); $(id).classList.add('dirty'); }
   function markClean(id) { dirty.delete(id); boxRequest.delete(id); $(id).classList.remove('dirty'); }
   // A dirty field was sent: what its box held, and what a status will carry once the
   // sidecar has it.
-  function noteSent(id, expect) { if (dirty.has(id)) dirty.set(id, { box: boxValue(id), expect }); }
+  function noteSent(id, expect, request) {
+    if (dirty.has(id)) dirty.set(id, { box: boxValue(id), expect, request });
+  }
+  // A refused action or an unsent queue entry definitely did not run. Let
+  // the next toggle include that draft, even an explicit clear. For an
+  // unknown outcome, only an explicit Apply may submit the text again.
+  function restoreUnsentText(ids) {
+    const sent = dirty.get('msgtext');
+    if (sent && ids.has(sent.request) && boxValue('msgtext') === sent.box) markDirty('msgtext');
+  }
   function revert(id) { markClean(id); setBox(id, live[id]); }
   // A checkbox's click is its Apply, and every status carries the box's whole state. So a
   // click that never reached Ticker Command puts the box back as the last status had it
@@ -382,7 +439,9 @@
   // reload, and a second click would send the opposite. The request each box's last send
   // went out on, kept until the box is settled or put back:
   const boxRequest = new Map(); // 'autosched' or 'msgon' → request id
+  function pendingBox(id) { return [...boxRequest.values()].includes(id); }
   function revertBoxesOf(ids) { for (const [id, req] of [...boxRequest]) if (ids.has(req)) revert(id); }
+  awaitSettings();
   // A value from a status (raw: as the status carries it). A clean field takes it; a dirty
   // one only when it is what the field's own last send will be stored as, and the box
   // still holds what was sent.
@@ -422,6 +481,7 @@
   }
 
   $('btn-seturl').onclick = () => {
+    if (!dirty.has('url')) return;
     const url = $('url').value.trim();
     if (send('setUrl', url)) noteSent('url', normalizeInput(url));
   };
@@ -440,50 +500,90 @@
   // Streamer.bot action in a burst makes SB bleed their arguments together (the
   // second command's value lands on the first), which silently blanked the caps
   // text. Batched values ride as JSON; the sidecar unpacks them.
+  // A coalesced status can skip our change and report another writer's.
+  // Keep unconfirmed edits marked, but retry them only on a separate Apply.
+  function fieldsToSend(...ids) {
+    const fresh = ids.filter((id) => dirty.get(id) === null);
+    return new Set(fresh.length ? fresh : ids.filter((id) => dirty.has(id)));
+  }
   $('btn-opts').onclick = () => {
-    const text = JSON.stringify({
-      intervalMs: Math.round(Number($('interval').value) * 1000) || 30000,
-      maxItems: Number($('maxitems').value) || 20,
-      topN: Number($('topn').value) || 0,
-    });
+    const fields = fieldsToSend('interval', 'maxitems', 'topn');
+    const patch = {};
+    if (fields.has('interval')) patch.intervalMs = Math.round(Number($('interval').value) * 1000) || 30000;
+    if (fields.has('maxitems')) patch.maxItems = Number($('maxitems').value) || 20;
+    if (fields.has('topn')) patch.topN = Number($('topn').value) || 0;
+    if (!Object.keys(patch).length) return;
+    const text = JSON.stringify(patch);
     if (!send('setOptions', text)) return;
     const o = JSON.parse(text); // as the sidecar reads it
-    noteSent('interval', clampInt(o.intervalMs, 15000, 3600000, liveRaw.interval));
-    noteSent('maxitems', clampInt(o.maxItems, 1, 100, liveRaw.maxitems));
-    noteSent('topn', clampInt(o.topN, 0, 100, liveRaw.topn));
+    if ('intervalMs' in o) noteSent('interval', clampInt(o.intervalMs, 15000, 3600000, liveRaw.interval));
+    if ('maxItems' in o) noteSent('maxitems', clampInt(o.maxItems, 1, 100, liveRaw.maxitems));
+    if ('topN' in o) noteSent('topn', clampInt(o.topN, 0, 100, liveRaw.topn));
   };
   $('btn-caps').onclick = () => {
-    const caps = { text: $('capstext').value, logo: $('capslogo').value.trim() };
-    if (!send('setCaps', JSON.stringify(caps))) return;
-    noteSent('capstext', caps.text.slice(0, 120));
-    noteSent('capslogo', caps.logo.slice(0, 500));
+    const fields = fieldsToSend('capstext', 'capslogo');
+    const caps = {};
+    if (fields.has('capstext')) caps.text = $('capstext').value;
+    if (fields.has('capslogo')) caps.logo = $('capslogo').value.trim();
+    if (!Object.keys(caps).length || !send('setCaps', JSON.stringify(caps))) return;
+    if ('text' in caps) noteSent('capstext', caps.text.slice(0, 120));
+    if ('logo' in caps) noteSent('capslogo', caps.logo.slice(0, 500));
   };
-  // Text and toggle ride one batched command, so flipping the checkbox can apply
-  // the text sitting in the box without a second (arg-bleeding) DoAction. The
-  // checkbox counts as the message's Apply, and Apply sends the checkbox. Gives whether it
-  // was sent.
-  const sendMessage = () => {
-    const m = { text: $('msgtext').value, enabled: $('msgon').checked };
+  const sendMessage = (toggle) => {
+    const m = {};
+    if (toggle ? dirty.get('msgtext') === null : dirty.has('msgtext')) m.text = $('msgtext').value;
+    if (toggle) m.enabled = $('msgon').checked;
+    if (!Object.keys(m).length) return false;
     const id = send('setMessage', JSON.stringify(m));
     if (!id) return false;
-    noteSent('msgtext', m.text.slice(0, 1000));
-    noteSent('msgon', m.enabled);
-    if (dirty.has('msgon')) boxRequest.set('msgon', id);
+    if ('text' in m) noteSent('msgtext', m.text.slice(0, 1000), id);
+    if (toggle) {
+      noteSent('msgon', m.enabled);
+      boxRequest.set('msgon', id);
+    }
     return true;
   };
-  $('btn-msg').onclick = () => { sendMessage(); };
-  $('msgon').onchange = () => { markDirty('msgon'); if (!sendMessage()) revert('msgon'); };
-  // The Announce box clears only when its announcement comes back (the echo), so one
-  // typed while Streamer.bot is offline, or that its action never runs, is kept. A click
-  // while the same text is still on its way sends nothing: it would show it twice.
+  $('btn-msg').onclick = () => { sendMessage(false); };
+  $('msgon').onchange = () => { markDirty('msgon'); if (!sendMessage(true)) revert('msgon'); };
+  // The sidecar already has the changes in memory. Retry that save without
+  // sending the contents of any box (including newer, unsubmitted drafts).
+  $('btn-retry').onclick = () => { if (!$('btn-retry').hidden) send('setOptions', '{}'); };
+  // ZIP-27. The wire id distinguishes even identical sends from two docks.
+  // An edit invalidates the local match, including editing and undoing it.
+  let latestSendId = null;
+  function forgetSend() {
+    latestSendId = null;
+    $('ann-note').textContent = '';
+  }
+  for (const field of ['ann-kind', 'ann-text', 'ann-dur']) $(field).addEventListener('input', forgetSend);
+  function currentAnnouncement() {
+    const args = { kind: $('ann-kind').value, text: $('ann-text').value, duration: $('ann-dur').value };
+    if (window.__ZIPPER_PANEL_CORE?.announcement) return window.__ZIPPER_PANEL_CORE.announcement(args);
+    // A cached older client can still send while the reload warning is visible.
+    // For the dock's fixed kind list and HTML number field, match .NET Trim
+    // (including U+0085, excluding FEFF) and the action's Int32 bounds.
+    const space = /\p{White_Space}/u;
+    let start = 0, end = args.text.length;
+    while (start < end && space.test(args.text[start])) start++;
+    while (end > start && space.test(args.text[end - 1])) end--;
+    const n = /^[+-]?[0-9]+$/.test(args.duration) ? Number(args.duration) : NaN;
+    const duration = n >= -2147483648 && n <= 2147483647 ? Math.min(30, Math.max(2, n)) : 8;
+    return { kind: args.kind, text: args.text.slice(start, end), duration };
+  }
+  function sameAnnouncement(entry, d) {
+    return entry.action === 'Ticker Announce' && entry.kind === d.kind && entry.text === d.text && entry.duration === d.duration;
+  }
+  function noteUntagged(entry) {
+    if (entry.zipperSendId === latestSendId) {
+      $('ann-note').textContent = 'An identical untagged announcement arrived. Check the ticker before retrying. Update Ticker Announce to confirm sends.';
+    }
+  }
   $('btn-announce').onclick = () => {
-    const text = trimText($('ann-text').value);
-    if (!text) return;
-    if (echoOf((x) => x.action === 'Ticker Announce' && !x.late && x.text === text)) return;
+    const draft = currentAnnouncement();
+    if (!draft.text || echoOf((x) => !x.late && sameAnnouncement(x, draft))) return;
+    const zipperSendId = newSendId();
     const id = window.__ZIPPER_DO_ACTION ? window.__ZIPPER_DO_ACTION('Ticker Announce', {
-      kind: $('ann-kind').value,
-      text,
-      duration: $('ann-dur').value,
+      kind: draft.kind, text: draft.text, duration: $('ann-dur').value, zipperSendId,
     }) : false;
     if (!id) {
       clickNote = 'Not connected to Streamer.bot: that announcement was not sent.';
@@ -491,7 +591,9 @@
       return;
     }
     if (clickNote) { clickNote = ''; showNotes(); }
-    track(id, { action: 'Ticker Announce', text, probe: false });
+    $('ann-note').textContent = '';
+    latestSendId = zipperSendId;
+    track(id, { action: 'Ticker Announce', ...draft, zipperSendId, probe: false });
   };
 
   // ── Streamer.bot's answers (panel-core) ───────────────────────────────────────
@@ -505,14 +607,16 @@
     link.sidecarSilent = false;
     clearHeartbeat();
     for (const id of [...awaitingEcho.keys()]) endEchoWait(id);
+    forgetSend();
     link.connected = !!d.connected;
+    dockProbe = link.connected ? 'dock:' + newSendId() : '';
+    awaitSettings();
     if (d.reason === 'sbport-refused') link.portRefused = true;
     if (!link.connected) {
+      restoreUnsentText(new Set(d.notSentIds || []));
       const notSent = (d.notSentIds || []).filter((id) => !probeIds.has(id)).length;
       const onItsWay = !!(d.inFlight && !probeIds.has(d.inFlight.id));
       if (notSent || onItsWay) clickNote = droppedNote(notSent, onItsWay);
-      // A checkbox click the close dropped, waiting or on its way, goes back (finding 15).
-      revertBoxesOf(new Set([...(d.notSentIds || []), d.inFlight ? d.inFlight.id : null]));
     }
     showBanner();
     showNotes();
@@ -531,7 +635,9 @@
   window.addEventListener('sb:action-error', (e) => {
     const d = e.detail || {};
     endEchoWait(d.id);
-    revertBoxesOf(new Set([d.id])); // a checkbox click Streamer.bot refused did not run (finding 15)
+    const refused = new Set([d.id]);
+    restoreUnsentText(refused);
+    revertBoxesOf(refused);
     if (d.code === 'action-missing') link.missing.add(d.action);
     else link.refused = { action: d.action, error: d.error || '' };
     showBanner();
@@ -545,19 +651,36 @@
     const message = typeof d.message === 'string' ? d.message.trim() : '';
     const code = typeof d.code === 'string' ? d.code.trim() : '';
     link.runError = message ? (code && !message.includes(code) ? `${message} (${code})` : message) : (code || 'no reason given');
-    // A run that threw broadcasts no echo. The requests waiting for one stop waiting
-    // without "did not answer", which would outlive this line and blame the wrong thing.
-    for (const id of [...awaitingEcho.keys()]) if (awaitingEcho.get(id)?.timer) markLate(id);
+    // Errors can come from a different run. Leave each switch's recovery
+    // and each announcement's duplicate suppression on its own timer.
+    for (const [id, request] of awaitingEcho) {
+      if (!request.timer) continue;
+      if (request.action === 'Ticker Announce' || pendingBox(id)) request.suppressNoAnswer = true;
+      else markLate(id);
+    }
     showBanner();
   });
   window.addEventListener('ticker:announce', (e) => {
     const d = e.detail || {};
     link.noAnswer.delete('Ticker Announce');
     link.runError = null;
-    const hit = echoOf((x) => x.action === 'Ticker Announce' && x.text === d.text);
+    const hit = echoOf((x) => sameAnnouncement(x, d) && x.zipperSendId === d.zipperSendId);
     if (hit) {
       endEchoWait(hit[0]);
-      if (trimText($('ann-text').value) === hit[1].text) $('ann-text').value = '';
+      if (latestSendId === d.zipperSendId && sameAnnouncement(hit[1], currentAnnouncement())) {
+        $('ann-text').value = '';
+        forgetSend();
+      }
+    } else if (d.zipperSendId === undefined) {
+      // A legacy action or a trigger can produce the same tuple. Give our real
+      // reply the full wait, then let the operator decide whether to retry.
+      // After two timeouts, prefer the current retry over an older late send.
+      const pending = echoOf((x) => x.zipperSendId === latestSendId && sameAnnouncement(x, d))
+        || echoOf((x) => sameAnnouncement(x, d));
+      if (pending) {
+        pending[1].untagged = true;
+        if (pending[1].late) noteUntagged(pending[1]);
+      }
     }
     showBanner();
   });
@@ -569,9 +692,8 @@
   // its pollNotice a fact about the last good poll (start.gg's page limit), shown as a notice, not an error.
   window.addEventListener('ticker:command', (e) => {
     const d = e.detail || {};
-    // Ticker Command ran: it is there and it works.
-    link.noAnswer.delete('Ticker Command');
     if (d.command !== '__status') {
+      link.noAnswer.delete('Ticker Command');
       const hit = echoOf((x) => x.action === 'Ticker Command' && x.command === d.command && x.value === d.value);
       // Only the echo of a command this page sent ends an earlier ticker:error (the owner's
       // ruling on Sprint 12 review finding 13). The sidecar's status does not: it follows
@@ -581,20 +703,30 @@
       showBanner();
       return;
     }
+    if (!link.connected || typeof d.value !== 'string') return;
+    let s; try { s = JSON.parse(d.value); } catch { return; }
+    if (!validSettings(s)) return;
+    if (!dockProbe || !Array.isArray(s.dockProbes) || !s.dockProbes.includes(dockProbe)) {
+      // A previous connection's status, a sidecar restart, or an older install.
+      // Only a status that has seen this dock's probe can supply settings.
+      awaitSettings();
+      return;
+    }
+    link.noAnswer.delete('Ticker Command');
     noteSidecarAlive();
     showBanner();
-    let s; try { s = JSON.parse(d.value); } catch { return; }
-    takeLive('url', s.url || '');
-    const intervalMs = s.intervalMs || 30000;
-    takeLive('interval', Math.round(intervalMs / 1000), intervalMs);
-    takeLive('maxitems', s.maxItems || 20);
-    takeLive('topn', s.topN ?? 0);
-    if (s.caps) { takeLive('capstext', s.caps.text || ''); takeLive('capslogo', s.caps.logo || ''); }
-    if (s.message) {
-      takeLive('msgtext', s.message.text || '');
-      takeLive('msgon', !!s.message.enabled);
-    }
-    if (s.auto) takeLive('autosched', !!s.auto.enabled);
+    takeLive('url', s.url ?? '');
+    takeLive('interval', s.intervalMs / 1000, s.intervalMs);
+    takeLive('maxitems', s.maxItems);
+    takeLive('topn', s.topN);
+    takeLive('capstext', s.caps.text);
+    takeLive('capslogo', s.caps.logo);
+    takeLive('msgtext', s.message.text);
+    takeLive('msgon', s.message.enabled);
+    takeLive('autosched', s.auto.enabled);
+    for (const id of setters) $(id).disabled = false;
+    $('settings-note').hidden = true;
+    $('btn-retry').hidden = s.saveRetry !== true;
     // Auto-scheduling shows as a third polling state: WAITING while sleeping
     // for the start time, and an explanation when it stopped itself.
     const waiting = s.polling && s.auto?.waitingUntil;

@@ -157,7 +157,7 @@ reserved command `__status` with the status JSON as `value`:
 
 ```json
 { "type": "ticker:command", "command": "__status",
-  "value": "{\"type\":\"ticker:status\",\"seq\":42,\"polling\":true,\"url\":\"…\",\"platform\":\"challonge\",\"lastPollAt\":\"…\",\"nextPollAt\":\"…\",\"lastError\":\"\",\"commandNotice\":\"\",\"actionNotice\":\"\",\"configWarning\":\"\",\"pollNotice\":\"\",\"intervalMs\":30000,\"maxItems\":20,\"topN\":0,\"caps\":{…},\"message\":{\"enabled\":false,\"text\":\"\"},\"auto\":{…},\"se\":{…}}" }
+  "value": "{\"type\":\"ticker:status\",\"seq\":42,\"dockProbes\":[],\"polling\":true,\"url\":\"…\",\"platform\":\"challonge\",\"lastPollAt\":\"…\",\"nextPollAt\":\"…\",\"lastError\":\"\",\"commandNotice\":\"\",\"actionNotice\":\"\",\"configWarning\":\"\",\"saveRetry\":false,\"pollNotice\":\"\",\"intervalMs\":30000,\"maxItems\":20,\"topN\":0,\"caps\":{…},\"message\":{\"enabled\":false,\"text\":\"\"},\"auto\":{…},\"se\":{…}}" }
 ```
 
 The sidecar ignores every `__status`, in any casing: its own echo, and one from
@@ -171,8 +171,26 @@ its own: its `se` fields go out with the next status. One still waiting to go
 out is replaced by the newer one (see
 [The sidecar's sends](#the-sidecars-sends)), so a burst of commands can bring
 fewer statuses than commands; each status says what is true when it goes out.
-`seq` counts the sidecar's statuses; it is how the sidecar knows the broadcast
-of each one, and the control page ignores it.
+`seq` counts the sidecar's statuses and identifies each broadcast to its send
+queue. The dock checks that a supplied sequence is a positive integer. The
+sequence restarts with the process, so it cannot prove a status is fresh.
+
+- `dockProbes` — the 32 most recent distinct probe IDs seen by this sidecar,
+  starting empty at launch. The dock generates a new public ID on each socket
+  connection (`dock:` and 32 lowercase hexadecimal digits). It sends the same
+  ID on each periodic status request. Keeping multiple IDs lets coalesced
+  statuses answer multiple docks. The IDs never go to disk. They correlate
+  updates and do not authenticate a sender.
+
+On each connection the dock waits for a new `ticker:status` containing its ID,
+a Boolean
+polling flag, a string or null URL, all three integer options in range,
+both cap strings, the message text and both Boolean switches. Missing or
+malformed settings leave drafts and the last display alone. A closed socket
+or a missed sidecar heartbeat disables settings and drops unconfirmed
+checkbox changes. The next qualifying snapshot supplies both switches and
+unedited values. Status probes, polling controls and announcements stay
+available while settings load. An older sidecar cannot arm the new dock.
 
 - `polling` — whether polling is on. `start` and `pollNow` turn it on (with a
   URL set; with none they are refused); `stop`, a `setUrl` with an empty value
@@ -320,6 +338,11 @@ of each one, and the control page ignores it.
 
   Only a restart clears the others. A good poll and a `setUrl` never clear it.
   The control page shows it in its status line.
+- `saveRetry` — true after a failed disk write while saving is still
+  allowed. Retry sends `setOptions` with `{}` to save the sidecar's current
+  state without replaying any dock fields or rescheduling a poll. The flag
+  clears on success. There is no retry for a failed load or a detected hand
+  edit. Older sidecars omit this flag and retry writes on the next change.
 - `pollNotice` — a fact about the last good poll that is not an error, in fixed
   words; `""` when there is none. Today only start.gg gives one: `start.gg: this
   event has more than 500 sets; only the 500 most recent were read`, when a poll
@@ -362,9 +385,9 @@ the bus once, in that command. Streamer.bot's own log keeps it too: `Ticker
 Command` logs each command it relays, except a `status` or `__status` that
 does not come from chat, with its value as it was sent. A caps text cut at 120 characters, a logo cut
 at 500, or a message cut at 1000, can keep the first 1 to 7 characters of a
-key the cut fell inside. The control page fills its boxes from the status, so they show
-the label, and applying them again (the message's checkbox too) saves the
-label in place of the key. A box the streamer has typed in is the exception: it
+key the cut fell inside. A clean box shows the label. Editing its sibling or
+toggling a saved message leaves that text alone. Explicitly editing the
+label and applying it replaces the original. A box the operator typed in
 keeps what was typed until a status carries the value its own Apply or Set sent,
 so a box holding a key stays as typed, and marked, until Esc or a reload.
 
@@ -524,7 +547,8 @@ when the action is queued, not when it has run, so the next one goes once the
 answer **and** the run's own broadcast are both in (the `ticker:update` with
 that `generatedAt`, compared as a time, since Streamer.bot can write a date in
 another form, `…:00.120Z` as `…:00.12Z`; the `__status` with that `seq`; the
-`ticker:announce` with that kind and text), or after 800 ms. An error answer
+untagged `ticker:announce` with the milestone's kind, text and numeric
+duration), or after 800 ms. An error answer
 lets the next go at once, and a `ticker:error` counts as the end of the run. A
 push waiting to go is replaced by a newer push, and a status by a newer status;
 announcements are never merged.
@@ -619,9 +643,9 @@ re-pasted. Commands:
 | `stop`        | —                              | stop polling: the next poll (and a `pollNow` or `start` held for after a poll under way) and any auto start/stop wait are cancelled; a poll already under way is not stopped: it runs to its end, and its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`). Saved, so a restart does not poll (unless saving has stopped: see `configWarning`) |
 | `pollNow`     | —                              | a fresh poll as soon as the 15 s gap after the last poll and any Retry-After allow (starts polling if stopped); the status answers at once, with `nextPollAt` (`null` while a poll is under way: the new poll then runs after it) |
 | `setInterval` | milliseconds, 15000–3600000 (rounded; a value outside that range is clamped to the nearer end, an empty value sets 15000, and text that is not a number, such as `abc`, keeps the interval) | poll cadence (single-field; for Stream Deck; `setOptions` is the batched form). It is saved, and while polling the next regular poll is re-timed from the end of the last one with the new interval, under the same rules as any regular poll: after an error the wait is still the backoff (doubled per failure in a row), now counted in the new interval, so a lower interval also shortens a backoff under way; the 15 s gap and a Retry-After are never cut short. A poll a command asked for (`pollNow`, `start`, `setUrl`, or an option change that needs a fetch) or one under way stands; the new interval applies after it |
-| `setCaps`     | JSON `{text,logo}`             | **batched** — sets both end caps in one command (the control page uses this), pushed at once, polling or not (just after a restart with a URL set, after one fetch). The text is cut to 120 characters and the logo is trimmed and cut to 500 before it is checked, as in `setCapsText` / `setCapsLogo`. A logo `setCapsLogo` would refuse is refused here too: the old logo stays, the text still applies, and `commandNotice` says why |
-| `setOptions`  | JSON `{intervalMs,maxItems,topN}` | **batched** — sets all three options in one command. A changed `maxItems` or `topN` rebuilds the payload from the last result and pushes it at once, as `setMaxItems` and `setTopN` do (see [What the sidecar pushes](#what-the-sidecar-pushes)); a new interval only re-times the next poll, as `setInterval` does (the 15 s gap and a Retry-After are never cut short) |
-| `setMessage`  | JSON `{text,enabled}`          | **batched** — persistent message text + on/off in one command (the control page uses this). `enabled` may be a JSON Boolean; any other value is read as `setMessageEnabled` reads its value (an `enabled` left out keeps the current setting) |
+| `setCaps`     | JSON `{text,logo}`             | **batched** — updates either or both end caps in one command, pushed at once, polling or not (just after a restart with a URL set, after one fetch). The text is cut to 120 characters and the logo is trimmed and cut to 500 before it is checked, as in `setCapsText` / `setCapsLogo`. A logo `setCapsLogo` would refuse is refused here too: the old logo stays, the text still applies, and `commandNotice` says why |
+| `setOptions`  | JSON `{intervalMs,maxItems,topN}` | **batched** — updates any subset of the three options in one command. A changed `maxItems` or `topN` rebuilds the payload from the last result and pushes it at once, as `setMaxItems` and `setTopN` do (see [What the sidecar pushes](#what-the-sidecar-pushes)); a new interval only re-times the next poll, as `setInterval` does (the 15 s gap and a Retry-After are never cut short) |
+| `setMessage`  | JSON `{text,enabled}`          | **batched** — persistent message text, on/off or both in one command. `enabled` may be a JSON Boolean; any other value is read as `setMessageEnabled` reads its value (an `enabled` left out keeps the current setting) |
 | `setMessageText` | string, cut to its first 1000 characters (`\n`-separated lines; blank lines are dropped, up to 20 show) | message text (single-field; for Stream Deck) |
 | `setMessageEnabled` | `on`, `true`, `1` or `yes` (in any letter case, with spaces around them ignored) turns it on; anything else (`off`, `false`, `0`, an empty value, a typo) turns it off, with no `commandNotice` | show the message instead of results (single-field; for Stream Deck) |
 | `setCapsText` | string, cut to its first 120 characters | right-cap static text (single-field; for Stream Deck) |
@@ -629,13 +653,33 @@ re-pasted. Commands:
 | `setMaxItems` | 1–100                          | ticker item cap (single-field; for Stream Deck); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when that result was cut short (`cutShort`) and the new cap is higher than the one it was fetched with (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setTopN`     | 0–100 (0 = off)                | only show matches involving the top-N placed participants (single-field; for Stream Deck and chat; needs platform standings — start.gg always; Challonge via `final_rank` on the keyed API for your own tournaments, or derived from elimination order on finished brackets when scraping; also trims the standings crawl to N); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when it is switched on while that result was cut short (`cutShort`) and fetched with `topN` 0, or raised above the standings that result asked for (start.gg's `standingsAsked`, see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setAutoSchedule` | `on` or `off`, read as for `setMessageEnabled` (default on) | auto start/stop: a poll that returns `completed` pushes the final payload then **stops polling**; one that returns `upcoming` **waits for the platform's start time**, checking again at least every 15 min (or every poll interval, if that is longer) so a bracket that starts early is picked up (every 5 min without a start time, or with one already past, or every poll interval if that is longer), and resumes normal polling when the event goes live. `start`/`pollNow` get a poll even during that sleep or after that stop, but it still waits for the 15 s gap after the last poll and for a site's Retry-After (see [When the sidecar polls](#when-the-sidecar-polls)). |
-| `status`      | —                              | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
+| `status`      | optional connection probe ID   | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 
 Whether polling is on is saved in `config.json` (`autoStart`) by `start`,
 `stop`, a `pollNow` that starts polling, an auto-stop on a completed event, and
 a `setUrl` that clears the URL. A sidecar that starts with it on and a URL set
 polls at once. Nothing is saved while `config.json` does not load or after it
 was edited by hand while the sidecar ran.
+
+For a pinned profile with a final result still owed, `autoStart` and
+`retryFinal` are both true. Recovery waits for the matching Hello and
+uses normal backoff on fetch errors. One successful fetch stops the
+poll loop regardless of automatic scheduling. A queue acknowledgement
+clears the retry. Stop or a different URL cancels it. An explicit Start
+or Poll now requests regular polling again.
+
+The dock sends only edited fields. Omitted fields retain the sidecar's values.
+An empty text or logo string explicitly clears that field. Untouched seconds
+retain their exact milliseconds. The message checkbox sends its new state plus
+newly edited text, while applying just the text leaves the switch alone.
+Apply sends new edits first. With no new edits it retries any unconfirmed
+fields in that group. A clean Apply or Set sends nothing.
+
+A refusal or a disconnect that drops a queued request makes the matching
+message draft eligible for the next toggle. An in-flight request has an
+unknown outcome. Its text needs an explicit Apply to retry. If the relay
+echo times out, only a switch still waiting for that request reverts to
+its latest live value. The dock probes for a fresh status and keeps edits.
 
 > **Why the batched `setCaps` / `setOptions` exist.** Streamer.bot can mix up
 > the arguments of two runs of the same action when the runs overlap: two
@@ -648,7 +692,7 @@ was edited by hand while the sidecar ran.
 > Putting `Ticker Command`, `Ticker Push` and `Ticker Announce` in one
 > **blocking** action queue removes this for every sender (0 of 25 tries), and
 > the README's setup asks for it. The batching stays as a second guard for an
-> install without that queue: each control (button or checkbox) sends exactly **one**
+> install without that queue: each control (button or checkbox) sends at most **one**
 > request, and the ones that set several fields at once (Options, End caps,
 > Persistent message) carry them as one JSON value; `panel-core` additionally
 > serializes outbound `DoAction`s (one in flight at a time). The connect-sync `Ticker Push` a page
@@ -657,8 +701,9 @@ was edited by hand while the sidecar ran.
 > run, so a page sends its next request
 > only once Streamer.bot's answer and the run's own broadcast are both in (the
 > `ticker:command` with the same command and value, or the `ticker:announce`
-> with the same kind and text), or after 800 ms. Text is trimmed as the C#
-> trims it, which takes U+0085 (next line) as well. An error answer lets the
+> with the same kind, text, numeric duration and optional send ID), or after
+> 800 ms. The action trims U+0085 (next line) and preserves U+FEFF.
+> An error answer lets the
 > next go at once. A broadcast that comes after its request was let go at
 > 800 ms belongs to that request, not to the next one alike, for up to 5 s.
 > The sidecar's own sends follow the same rule, and also take a `ticker:error`
@@ -689,6 +734,15 @@ again. Ephemeral — never persisted, so reconnecting overlays don't replay them
 
 - `kind` ∈ `sub | raid | milestone | custom` (styles the pill; anything else
   renders as custom). `duration` is clamped 2–30 s (default 8).
+- `zipperSendId` is optional. For explicit text only, the action echoes a
+  trimmed ID of 32 lowercase hexadecimal digits. It omits invalid IDs and
+  never tags a line composed from trigger arguments. IDs identify sends,
+  provide no authentication and do not affect which alerts the strip shows.
+- The dock and transport use the same normalization as Ticker Announce for
+  explicit sends. Trim the kind and text as .NET does. A blank kind defaults
+  to `custom`. Read duration as an invariant signed 32-bit decimal integer.
+  Missing, fractional and overflowing values default to 8. Clamp a valid
+  number to 2 through 30. A reply carries the resulting duration as a number.
 - Broadcast by the **Ticker Announce** action. Sources:
   - **SB Twitch triggers** (Subscription, Resubscription, Gift Subscription,
     Gift Bomb, Raid): add the action to the trigger; with no `text` arg it
@@ -732,7 +786,15 @@ again. Ephemeral — never persisted, so reconnecting overlays don't replay them
     `Ticker Announce` itself, which runs on every run of it and would replace
     every trigger's text, the control page's and the milestones'. The action's
     header has the steps.
-  - **Control page**: the Announcement box DoActions it directly.
+  - **Control page** sends a fresh ID on every manual announcement and retry.
+    The dock ignores repeated clicks on an identical pending request.
+    Only a matching ID, kind, text and duration can settle a tagged request.
+    Clearing the input also requires the latest send and no intervening edit
+    or reconnect. Even an edit followed by Undo counts as a new draft.
+    An untagged match can come from an older action or someone else. It
+    leaves the draft in place and triggers a note if the tagged reply never
+    arrives. The queue's release timer still allows subsequent sends.
+    Any announcement can clear the general action error as before.
   - **Sidecar milestones**: when a StreamElements session counter crosses a
     configured step (see below), the sidecar fires it with kind `milestone`, a
     duration of 10 s, and a fixed text for each metric, where N is the
@@ -836,13 +898,17 @@ reconnect. A status does not end it: the sidecar sends one straight after most
 pushes of its own, which would take a failed push's line away at once. Nor
 does a command another sender ran through `Ticker Command`, unless the page
 sent the same command and value and has not had its echo yet: it tells an echo
-by those two alone. A code it does not know is shown the same way. The page does not read which action sent it, so it stops waiting for
-the echo of every request still waiting for one: a click, or the `status` the
-page sends on its own, that Streamer.bot answered ok or did not answer within
-800 ms. It does not then say they "did not answer". A request still inside its
-first 800 ms with no answer keeps waiting. An echo that still comes for a
-request it stopped ends that request as an echo in time would: the Announce box
-still clears.
+by those two alone. A code it does not know is shown the same way. The page
+does not read which action sent it. For the banner, it stops waiting for
+the echo of every request still waiting for one. This covers a click or an
+automatic `status` that Streamer.bot answered ok or did not answer within
+800 ms. The banner does not subsequently report that they "did not answer".
+A request still inside its first 800 ms with no answer keeps waiting.
+
+An error does not identify a particular announcement send. Double-click
+protection for an announcement stays in effect until its own reply or the
+original echo deadline. A matching late reply can still clear an unchanged
+draft if it belongs to the latest send.
 
 ## Test hook
 

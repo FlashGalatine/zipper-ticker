@@ -10,6 +10,97 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.62] — 2026-12-29
+
+**Deploy from 1.0.57** after backing up both configurations and replays.
+Stop the helper for the profile you are updating. Replace the manifests,
+`zipper-sidecar.mjs` and `zipper-shared/control.html` together, restart the
+helper and reload its docks. Check a message retry, both switches and a
+profile handoff off air. Keep each profile's launcher, guard, queue and
+tournament data separate. The C# actions are unchanged from 1.0.57. For
+earlier installations, also follow the applicable steps below.
+
+### Fixed
+
+- Retrying a rejected message switch includes the intended text or clear.
+  A dropped queue entry can be retried. Text that may have gone through
+  still requires an explicit Apply to resend (ZIP-26).
+- An unanswered switch returns to its last live value and requests a fresh
+  snapshot. A newer click or a typed draft survives the timeout (ZIP-26).
+- A pinned profile recovers a final result once after a handoff even when
+  automatic scheduling was disabled. Stop and a different tournament cancel
+  the retry. Ordinary continuous polling still resumes (ZIP-28, ZIP-29).
+
+## [1.0.57] — 2026-12-29
+
+**Deploy from 1.0.55** with a backup of each bot and its stored ticker
+replay. Stop older helpers. Update the sidecar and manifests, then follow
+[Switching profiles](README.md#switching-profiles) to give each installation
+a separate folder, configuration, guard port and exact Streamer.bot name.
+Compile the new launcher with its own path, matching port and
+`REQUIRE_PROFILE` enabled. Verify the blocking queue, first replay and
+status in both directions off air. Single installations can keep the
+previous launcher. Older versions also need the applicable steps below.
+
+### Fixed
+
+- A pinned sidecar waits for its bot before sending data or accepting
+  commands. It checks again on reconnect and exits on a mismatched name.
+  Startup refuses an invalid profile or an unavailable guard instead of
+  letting two installations share a tournament (ZIP-28, ZIP-29).
+
+## [1.0.55] — 2026-12-29
+
+**Deploy from 1.0.53** by backing up the current configuration, stored
+payload and actions, then stopping the sidecar. Update the manifests,
+`zipper-sidecar.mjs` and `zipper-shared` together. Re-paste and compile
+only `actions/ticker-announce.cs` for this change. Keep the blocking queue
+and existing triggers. Restart one sidecar and reload all docks. Earlier
+installs also need the applicable upgrade steps below.
+
+### Fixed
+
+- Only the matching send can clear an unchanged announcement draft. Each
+  send gets its own ID. A different kind or duration can be sent immediately,
+  and a late reply leaves edits and retries alone (ZIP-27).
+- The dock and transport agree on the action's text trimming and numeric
+  duration. A tagged reply cannot release the sidecar's milestone queue.
+  Older alerts still display. The dock warns about a matching untagged alert
+  so the operator can check the strip before retrying.
+
+## [1.0.53] — 2026-12-29
+
+**Deploy from 1.0.51** by stopping the old sidecar and updating
+`zipper-sidecar.mjs`, `zipper-shared/control.html` and both package manifests
+together. Preserve `config.json` and the stored ticker payload. Start one
+sidecar and reload every control dock. Leave the overlay and C# actions
+in place. If upgrading from 1.0.36, also follow the dependency steps below.
+
+### Fixed
+
+- The dock waits for current settings on each connection and keeps your drafts
+  through reconnects. Apply sends only edited fields in a single command.
+  Changing Top N leaves the interval and limit alone, including fractional
+  seconds. Editing the caption preserves the logo, and switching on a saved
+  message keeps its text (ZIP-26).
+- A failed write offers **Retry failed save**. It saves the current sidecar
+  state without copying newer drafts or stale values from the dock. The
+  safeguards for a damaged file or a hand edit still apply.
+
+## [1.0.51] — 2026-12-29
+
+**Deploy from 1.0.36** by stopping the old sidecar and copying the matching
+`package.json` and `package-lock.json` to its folder. Keep `config.json` and
+the stored ticker payload. Run `npm ci --omit=dev`, confirm `ws@8.23.4` with
+`npm ls ws` and [start one sidecar](README.md#4-sidecar). Wait for fresh
+control page status. No C# changes or OBS reload are required for this update.
+
+### Fixed
+
+- **ZIP-30** updates the locked `ws` from 8.21.0 to 8.23.4 to address
+  [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+  The declared range and all other dependencies stay the same.
+
 ## [1.0.36] — 2026-11-28
 
 The pre-merge review of the whole stack, and its fixes.
@@ -843,7 +934,12 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.62...main
+[1.0.62]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.57...v1.0.62
+[1.0.57]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...v1.0.57
+[1.0.55]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...v1.0.55
+[1.0.53]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...v1.0.53
+[1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51
 [1.0.36]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...v1.0.36
 [1.0.34]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.32...v1.0.34
 [1.0.32]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.30...v1.0.32

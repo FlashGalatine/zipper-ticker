@@ -41,13 +41,19 @@ bracket site ──poll── zipper-sidecar.mjs ──DoAction──▶ Streame
                              └──────────── ticker:command (control page) ◀───────────┘
 ```
 
+> **Dock settings load on every connection.** You can type while waiting.
+> Apply once the controls are available. The dock sends just your edits.
+> Older installations still need the [December fixes](docs/REMEDIATION-PLAN.md),
+> including the separate update to the NFC StreamKit ticker.
+
 ## Setup
 
-Requires Node ≥ 20, Streamer.bot ≥ 1.0.4 (tested on 1.0.4 and 1.0.7 as of
-Zipper 1.0.14; later releases were checked against a mock of Streamer.bot, and
-the actions in this version have been compiled only against a stand-in, not
-yet in Streamer.bot) with its **WebSocket Server** enabled
-on `127.0.0.1:8080` (authentication OFF) and its **HTTP Server** on `:7474`.
+Requires Node ≥ 20, Streamer.bot ≥ 1.0.4, the **WebSocket Server** enabled
+on `127.0.0.1:8080` (authentication OFF) and the **HTTP Server** on `:7474`.
+Zipper 1.0.14 was tested on Streamer.bot 1.0.4 and 1.0.7.
+The automated C# suite uses a stand-in. Verify the installed actions in
+Streamer.bot before going on air. For multiple installs, read
+[Switching profiles](#switching-profiles) before launching anything.
 
 **Security posture.** Zipper does not use Streamer.bot's WebSocket
 authentication: the sidecar and the pages connect without it, which is why it
@@ -94,15 +100,18 @@ edit its `BUNDLE` path and add SB's application-started trigger to auto-launch
 the sidecar with Streamer.bot. It writes to Streamer.bot's log what it found:
 a sidecar already running (nothing started), a `BUNDLE` without
 `zipper-sidecar.mjs` in it, or, after the launch, whether the sidecar took its
-port within about 3 seconds. If it did not, read the last lines of `config.log`
+port within about 3 seconds.
+
+**Single installation.** Check whether the port answered. If it did not,
+read the last lines of `config.log`
 in that folder: a line with "guard port error" in it means a sidecar is running
 without its guard port, which the action cannot see, so each run of it starts
 one more. End that `node.exe` (see step 4), start the sidecar with
 `ZIPPER_GUARD_PORT` set to a free port, and set `GUARD_PORT` at the top of the
 action to the same port. With no such line, run `npm install` there, or run
-`start-zipper.bat` once to see the error. An older paste keeps working;
-re-pasting it is optional, and means entering `BUNDLE` again (`System.dll`
-stays on the References tab).
+`start-zipper.bat` once to see the error. You can keep the old launcher for
+a single installation. If you update it, enter `BUNDLE` again. `System.dll`
+stays on the References tab.
 
 **Put the three bus actions in one blocking queue.** In Streamer.bot's
 **Action Queues** tab, add a queue with **Blocking** ticked, then set
@@ -156,9 +165,38 @@ Set the OBS source size to match: `?w=` width (default 1920), `?h=` height
 ### 4. Sidecar
 
 ```
-npm install
+npm ci --omit=dev
+npm ls ws
 start-zipper.bat        (or: npm run sidecar)
 ```
+
+**Upgrading from 1.0.36 for ZIP-30.** Stop the old sidecar before
+replacing its dependencies. Keep `config.json` and the saved Streamer.bot
+payload. Copy the matching `package.json` and `package-lock.json` into the
+sidecar folder and run the first two commands there. Check that `npm ls ws`
+shows `ws@8.23.4` for this update. Then start **one** sidecar, using either
+the launcher above or the Streamer.bot action. Check the latest startup in
+`config.log` for a guard port error or a second instance and wait for fresh
+status on the control page. No C# paste is needed for this dependency
+update. Use `npm ci` with dev dependencies for the verification suites.
+
+**Upgrading from 1.0.51 for ZIP-26.** Stop the sidecar, keep `config.json`
+and the stored payload, and update `zipper-sidecar.mjs` and
+`zipper-shared/control.html` together with the release manifests. Restart
+one sidecar and reload every control dock. A dock left open on an older page
+can still send whole groups. A new dock connected to an older sidecar waits
+for settings because it cannot verify their freshness. No C# paste or overlay
+change is needed.
+
+**Upgrading from 1.0.53 for ZIP-27.** Stop the sidecar. Back up its settings,
+the last ticker payload and the existing Streamer.bot actions. Install the
+release manifests, `zipper-sidecar.mjs` and `zipper-shared` together.
+Re-paste and compile only [Ticker Announce](actions/ticker-announce.cs) for
+this change. Keep its triggers, references and blocking queue. Restart one
+sidecar and reload every dock. If you see an older panel-core warning,
+refresh the dock's cache. Verify that an announcement clears only the
+sending dock's unchanged draft. Older installations also need the earlier
+upgrade steps and any action changes since their installed version.
 
 **The sidecar must be running** — it's what turns control-page clicks into
 polls and pushes. If it isn't up, the control page shows a red banner, and the
@@ -196,7 +234,7 @@ from the `CHALLONGE_API_KEY` or `STARTGG_API_KEY` environment variable, used
 when `config.json` has none; the sidecar never writes it into `config.json`.
 A key in `config.json` wins over the environment's, so a key an older version
 of Zipper copied there from the environment overrides the variable until you
-remove it from the file.
+remove it from the file. With a profile file, environment keys require the opt-in below.
 
 The sidecar saves the control page's settings in `config.json` too. When it
 loads the file it pulls each number into range without a warning:
@@ -228,7 +266,8 @@ action started runs hidden, with no window: end its `node.exe` in Task Manager
 (on the Details tab; if several `node.exe` are listed, right-click a column
 header, choose Select columns and tick Command line: that column shows the one
 running `zipper-sidecar.mjs`), then run the action, or
-`start-zipper.bat`, again. Running the action while a sidecar is up starts
+`start-zipper.bat`, again. For a single installation the same warning
+applies. Running the action while a sidecar is up starts
 nothing, as long as that sidecar holds its guard port: one that could not open
 it writes "guard port error" to `config.log`, runs on without it and is not
 seen, so each run of the action starts one more (see step 1).
@@ -288,6 +327,62 @@ first good poll after the restart makes that push by itself; with polling off
 and the message on, the sidecar makes it when it connects to Streamer.bot.
 **Set** with the URL already set pushes nothing.
 
+#### Switching profiles
+
+Two installations that take turns on the same WebSocket port can have the
+same action IDs and even the same instance ID. Use **different Streamer.bot
+instance names**. This check prevents a mix-up between trusted local bots.
+The name comes from the WebSocket Hello and provides no authentication.
+
+1. Work off air. Back up each installation's actions, references, queues,
+   command permissions, triggers, HTTP maps, stored `ticker.payload`, config
+   and OBS placement. Stop any older sidecar before the first switch.
+2. Give each profile its own release folder. Run `npm ci --omit=dev` and
+   `npm ls ws` in each. Keep `config.json`, its log and any rotated copy in
+   that folder. Check the saved replay separately. A cloned bot may already
+   hold the other channel's message or scores. Archive and clear that replay
+   before loading a source on the new channel. Start new tournament settings
+   from `config.example.json`. Leave machine-wide path overrides unset.
+3. Next to each `config.json`, save a UTF-8 file named `zipper-profile.json`.
+   Use the exact name reported by that bot and a different free loopback
+   guard port for each installation. For example, one file might contain
+   `{"instanceName":"Desk A","guardPort":7496}` and the other
+   `{"instanceName":"Desk B","guardPort":7516}`. Keep these files local.
+   Profiles ignore inherited Challonge and start.gg keys by default. To let
+   just one use those keys, add `"allowEnvKeys": true` to its profile file.
+   This preserves redaction in both profiles and keeps inherited keys out
+   of saved tournament settings.
+4. For each bot, map the folders in step 2 to its own copy. Compile the new
+   **Ticker Sidecar Start** with its own `BUNDLE`, `REQUIRE_PROFILE` set to
+   `true` and `GUARD_PORT` set to the matching number. Keep the application
+   start trigger on this action in Default. Auto-launch starts the helper.
+   The saved polling switch controls whether it fetches a bracket.
+   The pinned launcher checks for both the profile file and a compatible
+   sidecar before starting Node. Update them together.
+5. Close the old dock and hide the source. Wait for saves to finish. Close
+   the first bot completely before starting the other one. Refresh the dock
+   and browser source to discard old drafts and frames. Check the first
+   replay, current URL, message and a fresh status before showing the ticker.
+   Confirm a single matching process and a recent connection in that folder's
+   `config.log`. If anything differs, stay off air, stop the new helper and
+   restore that profile's files, bindings, replay and source from its backup.
+
+A pinned sidecar checks **every** connection before subscribing, publishing
+or accepting commands. It retries if the bot is offline or sends no Hello.
+It exits on a different name, a broken profile file or a failed guard bind.
+If the event ends while disconnected, polling pauses. The saved polling
+switch stays on until the bot queues the final update, so a fresh launch
+can fetch the result again. An explicit stop cancels that restart.
+
+The pinned profile saves `retryFinal` for this recovery. Even if automatic
+scheduling was turned off after completion, recovery stops after one
+successful fetch. A new tournament cancels the previous retry. Use Start
+polling to request regular polling again.
+For a manual start, use `node zipper-sidecar.mjs --profile-port=7496` with
+the number for that folder. The flag requires the file even if it went
+missing. A plain launch also reads the file when present. With no file or
+flag, existing single installations keep their previous behavior.
+
 ### 5. Drive it
 
 Open the control page — in a browser or as an OBS custom dock:
@@ -296,8 +391,26 @@ Open the control page — in a browser or as an OBS custom dock:
 http://127.0.0.1:7474/zipper-shared/control.html
 ```
 
-A box you type in keeps what you typed, and is marked, until the sidecar
-reports the value you applied; press Esc in it to put back the current value.
+Set, Apply and the settings checkboxes wait for current sidecar settings on
+each connection. You can still type, stop polling or send an announcement.
+After reconnecting, check the other fields and apply your drafts yourself.
+Only edited fields are sent. To clear a caption, logo or message, erase its
+contents and apply. A box stays marked until a status reports the value
+you applied. Press Esc in it to restore the latest value. Apply sends
+new edits first. With no new edits, Apply retries the marked fields in
+that group. Toggling a message includes newly typed text once. Applying
+the text alone never changes the switch. If the sidecar stops responding,
+both switches take their values from the next confirmed snapshot.
+
+If Streamer.bot refused the message or it never left the queue, the
+next toggle includes the draft again. If delivery is uncertain, check
+the preview and use Apply to retry the text. A switch with no command
+echo returns to its last confirmed value and asks for a fresh status.
+
+A status shows the settings in memory. If a disk write fails, resolve the
+file problem and click **Retry failed save**. It saves the sidecar's current
+settings, leaving unsubmitted edits alone. If a hand edit or load problem
+stopped saving, follow the warning and restart the sidecar instead.
 
 Paste the tournament URL (e.g. `https://challonge.com/blko42` or
 `https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. An
@@ -439,10 +552,15 @@ message is set on the control page, or from a Stream Deck with the
   repeat one. Edit the file with the sidecar stopped, or restart it
   afterwards (see step 4). The token stays in the file;
   it is never broadcast, and never written to the log.
-- **Manual:** the control page's Announcement box sends anything you type.
-  The text stays in the box until the announcement comes back from
-  Streamer.bot, then the box clears. A second click on Send while the same
-  text is still on its way sends nothing, so it is not shown twice.
+- **Manual sends** clear the Announcement box only when Streamer.bot replies
+  to that particular send and you have left the draft alone. A second click
+  while the same kind, text and duration are pending does nothing. Change
+  the kind or seconds to send a different alert. A late reply cannot erase a
+  later edit or a retry. After a timeout, check the ticker before retrying.
+- **Untagged alerts** from an older action, a trigger or a milestone still
+  display. The dock keeps the draft when an identical untagged alert arrives.
+  If the dock keeps showing that warning after your own sends, update
+  Ticker Announce and refresh the dock.
 - **Repeats:** an announcement identical to the one before it (the same kind
   pill, text and duration), sent while that one is still on the strip or waiting
   for its turn, is shown once. Sent again after it has gone, it shows again.
