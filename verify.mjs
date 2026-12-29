@@ -1,15 +1,18 @@
 // Zipper verify suite — no network, no Streamer.bot install, no browser.
 //   1. Platform normalizer tests against recorded fixtures (pure functions).
-//   2. Platform detection/parseId routing (Tally's rows: start.gg admin pages, hosts
-//      that only look right), and normalizeInput (https:// for an address pasted
-//      without it; Tally's answers in linear time), with the control page's copy.
+//   2. Platform detection/parseId routing (Tally's rows: Challonge locale segments and
+//      sub-pages, start.gg admin pages, hosts that only look right), challongeSlug, the
+//      Challonge embed page's address, and normalizeInput (https:// for an address
+//      pasted without it; Tally's answers in linear time), with the control page's copy.
 //   2e. start.gg paging and the event choice, in-process: the real adapter fed fixture
 //      pages through a stand-in for fetch (the early stop at maxItems completed sets,
 //      counted after de-duplication, and its cutShort, every page with topN, the first
 //      page's standings and the standingsAsked that records them, sets de-duplicated by
 //      id, the page limit's pollNotice and what the docs say of it and of the re-fetch
 //      rule, admin-page addresses, several events refused, the query texts pinned by
-//      SHA-256).
+//      SHA-256); the Challonge embed page through its adapter.
+//   2f. Challonge API and embedded bracket answers, including HTTP 404 fallback,
+//      fixed error text, missing or malformed stores and large local pages.
 //   2b. The fetch wrapper (platforms/guarded-fetch.js), in-process against a local
 //      server on an OS-assigned port: its timeout (shortened only with ZIPPER_ALLOW_STUB),
 //      size cap, Retry-After and error wording; its redirects (finding 11: followed only
@@ -629,9 +632,30 @@ async function testDetection() {
     // Row 8.4 (decision 11 c): start.gg admin pages, from Tally's verify-parse.test.mjs:21-22.
     ['https://www.start.gg/admin/tournament/cup/event/singles/seeding', 'startgg', 'cup/singles'],
     ['https://www.start.gg/admin/tournament/cup/dashboard', 'startgg', 'cup'],
+    // Row 8.3 (ZIP-20): Challonge, from Tally's :25-36 (a locale segment, sub-pages, and
+    // Challonge's own pages, which are never a bracket).
+    ['https://challonge.com/mytourney', 'challonge', 'mytourney'],
+    ['https://challonge.com/mytourney/standings', 'challonge', 'mytourney'],
+    ['https://challonge.com/fr/mytourney', 'challonge', 'mytourney'],
+    ['https://challonge.com/pt_BR/mytourney/participants', 'challonge', 'mytourney'],
+    ['https://challonge.com/xy', 'challonge', 'xy'], // a two-letter slug on its own is a slug, not a locale
+    ['https://nfc.challonge.com/weekly42', 'challonge', 'nfc-weekly42'],
+    ['https://www.challonge.com/mytourney', 'challonge', 'mytourney'],
+    ['https://challonge.com/tournaments/123', 'challonge', null],
+    ['https://challonge.com/communities/foo/tournaments/bar', 'challonge', null],
+    ['https://challonge.com/users/someone', 'challonge', null],
+    ['https://challonge.com/', 'challonge', null],
+    ['mytourney', 'challonge', 'mytourney'], // a bare slug
+    ['https://challonge.com/fr/blko42', 'challonge', 'blko42'],
+    ['https://challonge.com/ab/standings', 'challonge', 'ab'],
+    ['https://team.challonge.com/PT-br/Ab/participants', 'challonge', 'team-Ab'],
+    ['https://team.challonge.com/fr/users/name', 'challonge', null],
+    ['https://www.challonge.com/ab/module', 'challonge', 'ab'],
     // Hosts that only look right, from Tally's :46-51.
     ['https://start.gg.evil.example/tournament/cup/event/singles', null, null],
     ['https://evil.example/start.gg/tournament/cup', null, null],
+    ['https://evilchallonge.com/mytourney', null, null],
+    ['https://challonge.com.evil.example/mytourney', null, null],
     ['https://start.gg@evil.example/tournament/cup', null, null],
     ['https://example.com/not-a-bracket', null, null],
   ];
@@ -641,6 +665,85 @@ async function testDetection() {
       p ? `${p.name}/${p.parseId(input)}` : 'no match');
   }
   check('all platforms expose fetchTicker', PLATFORMS.every((p) => typeof p.fetchTicker === 'function'));
+
+  // Row 8.3 (ZIP-20): Tally's challongeSlug, exported, with its rows (Tally's
+  // verify-parse.test.mjs:74-75 and :145-150).
+  const chl = await import('./platforms/challonge.js');
+  // A regional prefix always identifies the locale. A two-letter slug
+  // immediately followed by a subpage still identifies the bracket.
+  for (const locale of ['pt_BR', 'pt-BR']) {
+    const base = 'https://club.challonge.com/';
+    const slugs = ['standings', 'participants', 'log', 'discussion', 'stations', 'announcements',
+      'matches', 'groups', 'predictions', 'attachments', 'registrations'];
+    const wrong = slugs.filter(slug => {
+      const url = base + locale + '/' + slug + '/standings';
+      return chl.challonge.parseId(url) !== 'club-' + slug ||
+        chl.deriveModuleUrl(url) !== base + slug + '/module';
+    });
+    check('ZIP-20: ' + locale + ' preserves the community and subpage-like bracket names', !wrong.length, wrong.join(', '));
+    const rejected = ['settings/account', 'module', 'users'].every(path => {
+      const url = base + locale + '/' + path;
+      return chl.challonge.parseId(url) === null && chl.deriveModuleUrl(url, 'fallback') === null;
+    });
+    check('ZIP-20: ' + locale + ' cannot turn a reserved page into a bracket', rejected);
+  }
+
+  {
+    const rows = [
+      ['http://challonge.com:8443/fr/mytourney', 'mytourney'],
+      ['https://challonge.com/tournaments/1', null],
+      ['https://challonge.com/ab/standings', 'ab'],
+      ['https://challonge.com/ab/participants', 'ab'],
+      ['https://challonge.com/ab', 'ab'],
+      ['https://challonge.com/fr/mytourney', 'mytourney'],
+      ['https://challonge.com/fr/mytourney/standings', 'mytourney'],
+      ['https://challonge.com/pt_BR/mytourney', 'mytourney'],
+    ];
+    const wrong = typeof chl.challongeSlug !== 'function' ? ['challongeSlug is not exported by platforms/challonge.js']
+      : rows.map(([u, want]) => [u, want, chl.challongeSlug(new URL(u))]).filter(([, want, got]) => got !== want).map(([u, want, got]) => `${u} → ${got}, wanted ${want}`);
+    check('row 8.3 (ZIP-20): challongeSlug (Tally\'s, exported) skips a locale segment unless a sub-page follows it, and refuses Challonge\'s own pages: its eight rows from Tally',
+      wrong.length === 0, wrong.join('; '));
+  }
+  // Every word of the two lists, and the forms Tally's rows do not reach (a gate's
+  // finding): each of Challonge's own pages is refused, in lower case and capitalised;
+  // each sub-page after a two-letter bracket keeps that bracket, in both cases; a locale
+  // written with a hyphen or in capitals is skipped.
+  {
+    const reserved = ['tournaments', 'communities', 'users', 'events', 'teams', 'games', 'search',
+      'settings', 'session', 'user_session', 'dashboard', 'about', 'pricing', 'api', 'module'];
+    const subpages = ['standings', 'participants', 'module', 'log', 'discussion', 'stations',
+      'announcements', 'settings', 'matches', 'groups', 'predictions', 'attachments', 'registrations'];
+    const cap = (w) => w[0].toUpperCase() + w.slice(1);
+    const rows = [
+      ...reserved.flatMap((w) => [[`https://challonge.com/${w}/1`, null], [`https://challonge.com/${cap(w)}/1`, null], [`https://challonge.com/${w}`, null]]),
+      ...subpages.flatMap((w) => [[`https://challonge.com/ab/${w}`, 'ab'], [`https://challonge.com/ab/${cap(w)}`, 'ab']]),
+      ['https://challonge.com/pt-BR/mytourney', 'mytourney'],
+      ['https://challonge.com/FR/mytourney', 'mytourney'],
+      ['https://challonge.com/pt-br/mytourney/standings', 'mytourney'],
+      ['https://challonge.com/fra/mytourney', 'fra'],
+    ];
+    const wrong = typeof chl.challongeSlug !== 'function' ? ['challongeSlug is not exported by platforms/challonge.js']
+      : rows.map(([u, want]) => [u, want, chl.challongeSlug(new URL(u))]).filter(([, want, got]) => got !== want).map(([u, want, got]) => `${u} → ${got}, wanted ${want}`);
+    check(`row 8.3 (gate): challongeSlug refuses each of Challonge's ${reserved.length} own pages (lower case, capitalised, alone), keeps a two-letter bracket before each of the ${subpages.length} sub-pages (both cases), and skips a locale with a hyphen or in capitals (${rows.length} rows)`,
+      rows.length === reserved.length * 3 + subpages.length * 2 + 4 && wrong.length === 0, wrong.join('; '));
+  }
+  // The embed page's address: always https and the default port, with the bracket's slug.
+  {
+    const rows = [
+      ['http://challonge.com:8443/fr/blko42', 'blko42', 'https://challonge.com/blko42/module'],
+      ['https://blko.challonge.com/ab/standings', 'blko-ab', 'https://blko.challonge.com/ab/module'],
+      ['https://challonge.com/fr/mytourney/standings', 'mytourney', 'https://challonge.com/mytourney/module'],
+      ['https://challonge.com/blko42', 'blko42', 'https://challonge.com/blko42/module'],
+      ['blko42', 'blko42', 'https://challonge.com/blko42/module'],
+      ['http://team.challonge.com:8443/pt-BR/ab/participants?x=1#top', 'team-ab', 'https://team.challonge.com/ab/module'],
+      ['https://challonge.com/fr/tournaments/42', 'tournaments', null],
+      ['https://evil.example/team-ab', 'team-ab', null],
+    ];
+    const wrong = typeof chl.deriveModuleUrl !== 'function' ? ['deriveModuleUrl is not exported by platforms/challonge.js']
+      : rows.map(([u, id, want]) => [u, want, chl.deriveModuleUrl(u, id)]).filter(([, want, got]) => got !== want).map(([u, want, got]) => `${u} → ${got}, wanted ${want}`);
+    check('row 8.3 (ZIP-20): the Challonge embed page\'s address is always https on the default port, with the slug past a locale and before a sub-page: http://challonge.com:8443/fr/blko42 → https://challonge.com/blko42/module, https://blko.challonge.com/ab/standings → https://blko.challonge.com/ab/module',
+      wrong.length === 0, wrong.join('; '));
+  }
 
   // Row 8.4 (decision 11 d): input pasted without https:// is given it before platform
   // detection (Tally's normalizeInput, roster-lib.mjs:97-103, and its test rows).
@@ -1250,8 +1353,7 @@ async function testFetchWrapper() {
   // adapter throws its own fixed words, naming start.gg and the path (" API" for the one
   // with a key), never V8's SyntaxError or TypeError, which quotes the start of the site's
   // answer and names no platform. The stand-in for fetch answers every request with status
-  // 200 and the body under test (no network). Challonge's API path is not covered here: its
-  // fix is in a pull request of its own.
+  // 200 and the body under test (no network). See testChallongeResponses for Challonge.
   {
     const realFetch = globalThis.fetch;
     let body = '';
@@ -1283,12 +1385,198 @@ async function testFetchWrapper() {
   }
 }
 
+// Exercise the real requests and response handling, never a remote tournament.
+async function testChallongeResponses() {
+  console.log('\n[2f] Challonge embed and API answers (ZIP-20)');
+  const { challonge, extractTournamentStore } = await import('./platforms/challonge.js');
+  const url = 'http://team.challonge.com:8443/pt_BR/ab/standings?view=1#round';
+  const id = challonge.parseId(url);
+  const moduleUrl = 'https://team.challonge.com/ab/module';
+  const store = await loadFixture('challonge-module-store.json');
+  const api = await loadFixture('challonge-api-tournament.json');
+  const assignment = "window._initialStoreState['TournamentStore'] = ";
+  const script = obj => '<script>' + assignment + JSON.stringify(obj) + ';</script>';
+  const embed = script(store);
+  const key = 'ZIPPER-TEST-KEY';
+  const realFetch = globalThis.fetch;
+  const run = async (body, status = 200, keyed = true, fallback = { body: embed, status: 200 }) => {
+    const requests = [];
+    globalThis.fetch = async target => {
+      const u = new URL(target);
+      requests.push(u);
+      const reply = requests.length === 1 ? { body, status } : fallback;
+      return new Response(reply.body, { status: reply.status, headers: { 'retry-after': '9' } });
+    };
+    try {
+      const result = await challonge.fetchTicker(id, keyed ? { challongeApiKey: key } : {}, url, new AbortController().signal);
+      return { result, requests };
+    } catch (error) {
+      return { error, requests };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  const ok = await run(JSON.stringify(api));
+  check('ZIP-20: a localized two-letter bracket on a subdomain uses the community API id',
+    id === 'team-ab' && ok.result?.matches.length === normalizeChallongeApi(api).matches.length &&
+    ok.requests.length === 1 && ok.requests[0].pathname === '/v1/tournaments/team-ab.json' &&
+    ok.requests[0].searchParams.get('api_key') === key);
+  const fallback = await run('not found', 404);
+  check('ZIP-20: only a real API 404 retries on the HTTPS embed, dropping the key, port, locale and query',
+    fallback.result?.matches.length === 4 && fallback.requests.length === 2 && fallback.requests[1].href === moduleUrl);
+  const unavailable = await run('not found', 404, true, { body: key, status: 503 });
+  check('ZIP-20: a failed public lookup after a keyed 404 reports its own status and retry delay',
+    unavailable.requests.length === 2 && unavailable.error?.status === 503 && unavailable.error.retryAfterMs === 9000 &&
+    unavailable.error.message === 'Challonge public bracket: HTTP 503. Check the link and public access, then retry.');
+  const missing = await run('not found', 404, true, { body: '<html>' + key + '</html>', status: 200 });
+  check('ZIP-20: missing public data after a keyed 404 gives bracket guidance without requesting another key',
+    missing.requests.length === 2 && missing.error?.message ===
+      'Challonge: could not extract TournamentStore from the public bracket. Check the link and confirm the bracket is published.');
+  const busy = await run('reference 404 unavailable', 429);
+  check('ZIP-20: a 404 in the text of a rate limit does not bypass Retry-After',
+    busy.requests.length === 1 && busy.error?.status === 429 && busy.error.retryAfterMs === 9000);
+  for (const [label, text, reason] of [
+    ['HTML', '<html>' + key + '</html>', 'the answer was not JSON'],
+    ['an empty body', '', 'the answer was not JSON'],
+    ['invalid JSON', '{"secret":"404 ' + key, 'the answer was not JSON'],
+    ['null', 'null', 'the answer was not the expected shape'],
+    ['a malformed tournament', '{"tournament":[]}', 'the answer was not the expected shape'],
+  ]) {
+    const { error, requests } = await run(text);
+    check('ZIP-20: ' + label + ' yields a fixed API error without echoing the answer or retrying',
+      requests.length === 1 && error?.constructor === Error && error.message === 'Challonge API: ' + reason);
+  }
+
+  const empty = await run(JSON.stringify({ tournament: { state: 'pending', participants: [], matches: [] } }));
+  check('ZIP-20: a pending event may have empty participant and match lists',
+    empty.result?.state === 'upcoming' && !empty.result.matches.length && !empty.result.standings.length);
+  for (const [label, patch] of [
+    ['missing participants', { participants: undefined }], ['missing matches', { matches: undefined }],
+    ['malformed participants', { participants: { detail: key } }], ['malformed matches', { matches: { detail: key } }],
+    ['missing participant wrapper', { participants: [...api.tournament.participants, null] }],
+    ['malformed participant', { participants: [{ participant: { id: key } }] }],
+    ['missing match wrapper', { matches: [...api.tournament.matches, { id: 1 }] }],
+    ['invalid match id', { matches: [{ match: { id: {} } }] }],
+    ['malformed match', { matches: [{ match: key }] }],
+  ]) {
+    const result = await run(JSON.stringify({ tournament: { ...api.tournament, state: 'complete', ...patch } }));
+    check('ZIP-20: ' + label + ' cannot become an empty or partial completed event',
+      !result.result && result.requests.length === 1 &&
+      result.error?.message === 'Challonge API: the answer was not the expected shape');
+  }
+
+  for (const [label, entry, expected] of [
+    ['absent', {}, [null, null, 0]],
+    ['unreported left', { scores: [null, 2] }, [null, 2, 0]],
+    ['unreported right', { scores: [2, null] }, [2, null, 0]],
+    ['both unreported', { scores: [null, null] }, [null, null, 0]],
+    ['blank', { scores: ['  ', '2'] }, [null, 2, 0]],
+    ['non-numeric', { scores: [false, 2] }, [null, 2, 0]],
+    ['missing player score', { player1_score: null, player2_score: 2 }, [null, 2, 0]],
+    ['real zero', { scores: [0, 2] }, [0, 2, 2]],
+    ['zero as text', { scores: [2, '0'] }, [2, 0, 1]],
+    ['draw', { scores: [2, 2] }, [2, 2, 0]],
+    ['unconfirmed forfeit', { scores: [-1, 0] }, [-1, 0, 0]],
+    ['declared forfeit', { scores: [-1, 0], winner_id: 2 }, [-1, 0, 2]],
+    ['declared winner with no score', { winner_id: 1 }, [null, null, 1]],
+    ['live', { scores: [null, 1], state: 'open' }, [null, 1, 0]],
+  ]) {
+    const m = { id: 12, state: 'complete', player1: { id: 1, name: 'Alpha' }, player2: { id: 2, name: 'Bravo' }, ...entry };
+    const result = normalizeChallongeStore({ matches_by_round: { 1: [m] } });
+    const row = result.matches[0];
+    const actual = [row.p1.score, row.p2.score, row.winner];
+    check('ZIP-20: ' + label + ' keeps unknown scores and winners distinct from zero',
+      actual.every((v, i) => v === expected[i]) && (expected[2] || !result.standings.length), JSON.stringify(actual));
+  }
+
+  const title = 'Local Cup';
+  const bracket = { ...store, name: null, tournament: null, extra: 'brace } and \\"quoted\\" text {' };
+  const mixed = '<title>' + title + '   - Challonge </title><script>other()</script>' +
+    '<script>' + assignment + '{bad}</script>' + script({ unrelated: true }) +
+    '<SCRIPT type="text/javascript" data-title="1 > 0">window._initialStoreState["TournamentStore"]=' +
+    JSON.stringify(bracket) + ';other()</SCRIPT>';
+  const found = await run(mixed, 200, false);
+  check('ZIP-20: skip unrelated or malformed stores and read a later script, including escapes, braces and title',
+    found.result?.tournamentName === title && found.result.matches.length === 4 &&
+    found.requests.length === 1 && found.requests[0].href === moduleUrl);
+  for (const [label, html] of [
+    ['no script', assignment + JSON.stringify(store)],
+    ['a different tag', embed.replace('<script>', '<scripture>')],
+    ['a truncated script', embed.split('</script>')[0]],
+    ['a malformed store', '<script>' + assignment + '{"incomplete":"' + key + '</script>'],
+    ['an unrecognized store', script({ name: key })],
+  ]) {
+    const { error } = await run(html, 200, false);
+    check('ZIP-20: ' + label + ' gets the embed guidance without page content',
+      error?.message.startsWith('Challonge: could not extract TournamentStore') && !error.message.includes(key));
+  }
+  const valid = assignment + JSON.stringify(store) + ';';
+  for (const [label, before] of [
+    ['unrelated assignment', '<script>' + assignment + '{}; ' + valid + '</script>'],
+    ['balanced invalid JSON', '<script>' + assignment + '{bad}; ' + valid + '</script>'],
+    ['unclosed object', '<script>' + assignment + '{"missing":true; ' + valid + '</script>'],
+    ['non-object value', '<script>' + assignment + 'null; ' + valid + '</script>'],
+    ['empty round map', script({ matches_by_round: {} }) + embed],
+    ['empty rounds', script({ matches_by_round: { 1: [] } }) + embed],
+    ['non-numeric round', script({ matches_by_round: { current: [{}] } }) + embed],
+    ['malformed round', script({ matches_by_round: { 1: false } }) + embed],
+    ['bad match', script({ matches_by_round: { 1: [null] } }) + embed],
+    ['empty match object', script({ matches_by_round: { 1: [{}] } }) + embed],
+    ['array of rounds', script({ matches_by_round: [[]] }) + embed],
+  ]) {
+    const later = await run(before, 200, false);
+    check('ZIP-20: ' + label + ' cannot mask a later usable store', later.result?.matches.length === 4);
+  }
+  const malformedRounds = await run(script({ matches_by_round: { current: false } }), 200, false);
+  check('ZIP-20: malformed rounds are distinct from a real pending bracket',
+    malformedRounds.error?.message.startsWith('Challonge: could not extract TournamentStore'));
+
+  const pending = await run(script({ matches_by_round: {} }), 200, false);
+  check('ZIP-20: an identified but empty bracket retains its pending-bracket advice',
+    pending.error?.message === 'Challonge: bracket has no matches yet. Check that the bracket has been generated.');
+  const pendingFallback = await run('not found', 404, true, { body: script({ matches_by_round: {} }), status: 200 });
+  check('ZIP-20: a pending fallback gives the same guidance when a key is already in use',
+    pendingFallback.requests.length === 2 && pendingFallback.error?.message === pending.error?.message);
+
+  // Time only extraction. A long ordinary page and its truncated copy share
+  // the same prefix. The generous ceiling is a smoke check, not a benchmark.
+  const header = '<script>window.localPage = true;</script>\n'.repeat(12000);
+  const complete = header + embed, incomplete = header + embed.split('</script>')[0];
+  const start = performance.now();
+  const parsed = extractTournamentStore?.(complete);
+  const absent = extractTournamentStore?.(incomplete);
+  const ms = performance.now() - start;
+  check('ZIP-20: scan a large page and its truncated copy without waiting on network or poll timeouts',
+    parsed?.name === store.name && parsed?.matches_by_round && absent === null && ms < 1500,
+    'extraction took ' + Math.round(ms) + ' ms');
+  const many = '<script>' + (assignment + '{};').repeat(10000) + valid + '</script>';
+  const crowded = extractTournamentStore(many);
+  const unfinished = extractTournamentStore('<script>' + (assignment + '{').repeat(10000) + '</script>');
+  check('ZIP-20: scan many assignments in one pass, including a truncated object',
+    crowded?.matches_by_round && unfinished === null && performance.now() - start < 1500);
+
+  // A search that starts over at each opening revisits the same suffix.
+  // Interrupt synchronous regressions even when the parser never returns.
+  for (const [label, fragment] of [['closing tags', '<script>\n'], ['opening tag terminators', '<script ']]) {
+    const page = fragment.repeat(32768);
+    let result, problem;
+    try {
+      result = vm.runInNewContext('extractTournamentStore(page)', { extractTournamentStore, page }, { timeout: 1500 });
+    } catch (err) {
+      problem = err.code || err.name;
+    }
+    check('ZIP-20: stop promptly when thousands of scripts lack ' + label, result === null, problem);
+  }
+}
+
 // ── 2e. start.gg paging and the event choice, in-process (ZIP-20, rows 8.3 to 8.5) ──
 // The real start.gg adapter is fed fixture pages through a stand-in for fetch in this
 // process (decision 9: no base-URL override, no network). The stand-in answers the two
 // queries as start.gg's GraphQL does, honours page, perPage and standingsPerPage (8, the
 // query's own default, when none is sent), and records every request. What the adapter
 // gives back is kept for section 6k, which runs it through the sidecar as stub fixtures.
+// The Challonge embed page's address is checked the same way, through the real adapter.
 
 // The two start.gg query texts as they passed start.gg's public proxy at 1.0.11 (its
 // CHANGELOG entry): the proxy may reject a query that is not on its allow-list, so row 8.3
@@ -1361,7 +1649,7 @@ async function runStartgg(standIn, url, cfg) {
 }
 
 async function testStartggPaging() {
-  console.log('\n[2e] start.gg paging and the event choice, in-process (ZIP-20, rows 8.3 to 8.5)');
+  console.log('\n[2e] start.gg paging and the event choice, in-process (ZIP-20, rows 8.3 to 8.5); the Challonge embed page\'s address');
   const { createHash } = await import('node:crypto');
   const EV = 'https://www.start.gg/tournament/paging-cup/event/singles';
   const all = [];
@@ -1565,6 +1853,24 @@ async function testStartggPaging() {
     }
     check(`row 8.3: the start.gg query texts are the ones that passed the public proxy at 1.0.11 (SHA-256 pinned), and only their declared variables vary (${all.length} requests)`,
       all.length > 20 && wrong.length === 0, [...new Set(wrong)].join('; '));
+  }
+
+  // The Challonge embed page through the real adapter (keyless): the address it asks for.
+  {
+    const { challonge } = await import('./platforms/challonge.js');
+    const asked = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => { asked.push(String(url)); return new Response('not here', { status: 404 }); };
+    try {
+      for (const u of ['https://challonge.com/fr/blko42', 'http://challonge.com:8443/fr/blko42', 'https://blko.challonge.com/ab/standings']) {
+        try { await challonge.fetchTicker(challonge.parseId(u), {}, u, new AbortController().signal); } catch {}
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const want = ['https://challonge.com/blko42/module', 'https://challonge.com/blko42/module', 'https://blko.challonge.com/ab/module'];
+    check('row 8.3 (ZIP-20): through the real adapter, with no key, a Challonge URL with a locale segment, another port or a sub-page asks for the bracket\'s own embed page, over https on the default port',
+      JSON.stringify(asked) === JSON.stringify(want), JSON.stringify(asked));
   }
 
   // The docs say when the page limit's notice appears as the code above gives it (review of
@@ -7474,6 +7780,47 @@ async function testConfigSafety() {
     return null;
   };
 
+  // ZIP-20. A later malformed API success must leave the previous result
+  // available both on screen and when rebuilding the strip from memory.
+  {
+    const b = await box(goodCfg({ tournamentUrl: 'https://challonge.com/fixture' }));
+    const mode = join(b.dir, 'mode'), file = join(b.dir, 'answer.json');
+    const marker = 'PRIVATE-CHALLONGE-ANSWER';
+    const tournament = {
+      name: 'Local Cup', state: 'underway',
+      participants: [{ participant: { id: 1, name: 'Alpha' } }, { participant: { id: 2, name: 'Bravo' } }],
+      matches: [{ match: { id: 42, round: 1, state: 'open', player1_id: 1, player2_id: 2, scores_csv: '2-1' } }],
+    };
+    writeFileSync(mode, 'json:' + file);
+    writeFileSync(file, JSON.stringify({ tournament }));
+    const s = await startIn('Challonge response recovery', b, {
+      env: { CHALLONGE_API_KEY: FAKE.challonge, ZIPPER_TEST_FAKE_FETCH_FILE: mode }, preload: [PRELOAD_FAKE_FETCH],
+    });
+    try {
+      const scored = u => u?.matches?.length === 1 && u.matches[0].p1.score === 2 && u.matches[0].p2.score === 1;
+      const first = await s.after('start', '', st => !!st.lastPollAt && !st.lastError);
+      const good = await s.since(s.at, d => isUpdate(d) && scored(d));
+      check('ZIP-20: a valid API response reaches the strip before the bad reply', first?.polling && scored(good));
+      writeFileSync(file, JSON.stringify({ tournament: { ...tournament, state: 'complete', matches: { detail: marker } } }));
+      const at = client.events.length;
+      const failed = await s.after('pollNow', '', st => !!st.lastPollAt && st.lastPollAt !== first?.lastPollAt);
+      const why = 'Challonge API: the answer was not the expected shape';
+      const saved = await savedConfig(b.cfg, c => c.autoStart === true);
+      check('ZIP-20: a malformed completion keeps polling without replacing the strip',
+        failed?.lastError === why && failed.polling && failed.auto.stopped === null && !!failed.nextPollAt &&
+        saved?.autoStart === true && !client.events.slice(at).some(isUpdate));
+      const from = client.events.length;
+      s.cmd('setCapsText', 'Rebuilt');
+      const rebuilt = await s.since(from, d => isUpdate(d) && d.caps?.text === 'Rebuilt');
+      check('ZIP-20: the last good score still rebuilds and the private response stays out of status and logs',
+        scored(rebuilt) && logOf(b).includes(why) &&
+        ![...s.statuses(), logOf(b), s.sc.out, s.sc.err].some(text => text.includes(marker)));
+    } finally {
+      await s.sc.stop();
+      b.remove();
+    }
+  }
+
   // Row 5.1 (ZIP-05): a config.json with a trailing comma is never written over. The
   // sidecar runs on its defaults, saves nothing, and says why in configWarning, with the
   // line. Open choice: a key from the environment is not used either while it is broken.
@@ -7866,7 +8213,12 @@ async function testConfigSafety() {
     // a body that quotes the key, whole or cut by the adapter at 200 characters.
     const chl = 'https://challonge.com/zvcup';
     await s.after('setUrl', chl, (st) => st.url === chl);
+    const unreadable = join(TMP_DIR, 'challonge-answer.html');
+    const marker = 'ZP-HTML';
+    writeFileSync(unreadable, '<' + marker + '>' + FAKE.challonge);
+    const htmlMode = 'json:' + unreadable;
     const modes = [
+      [htmlMode, 'Challonge API: the answer was not JSON'],
       ['fail', 'api.challonge.com: the request failed (ZIPPER_FAKE_FETCH)'],
       ['hang', 'api.challonge.com took longer than 0.5 s to answer'],
       ['big', 'api.challonge.com sent more than 16 MB'],
@@ -7884,6 +8236,9 @@ async function testConfigSafety() {
       ['fail', 'hang', 'big'].every((m) => got[m] === 'as wanted'), JSON.stringify(got));
     check('row 5.3: a site\'s answer that quotes the key reaches lastError with the key redacted ("[Challonge key]"), whole, or cut in two by the adapter\'s 200 characters',
       got.echo401 === 'as wanted' && got.cut401 === 'as wanted', JSON.stringify({ echo401: got.echo401, cut401: got.cut401 }));
+    check('ZIP-20: the unreadable API answer reaches status and log as fixed guidance with no response fragment',
+      got[htmlMode] === 'as wanted' && logOf(b).includes('Challonge API: the answer was not JSON') &&
+      ![...s.statuses(), logOf(b), s.sc.out, s.sc.err].some(text => text.includes(marker)));
 
     // Row 8.3, and Sprint 5's note (b) for Sprint 8: pollNotice is redacted like the other
     // fields. An adapter's notice is fixed words; a stub result can carry anything, so one
@@ -8093,37 +8448,44 @@ async function testConfigSafety() {
         const again = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
         results.heldAgain = (!!again && logOf(b).includes('H2 filler line') && stuckLogged() === 1) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
       }
-      // The holder lets go: the next trim moves the log as usual (the spell is over)...
-      {
+      // Only a successful move ends a stuck spell. Removing the test switch
+      // alone does not clear the sidecar's once-per-spell warning.
+      const recover = async (tag, warnings) => {
         rmSync(stuckFile, { force: true });
-        const lines = fill('E');
-        await trigger('e');
-        const small = await waitFor(() => sizeOf(b.log) < 100000, 4000, 50);
+        const lines = fill(tag);
+        await trigger(tag.toLowerCase());
+        const small = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z < 100000; }, 4000, 50);
         let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
-        results.letGo = (!!small && old.includes(`${lines[lines.length - 1]}\n`) && logOf(b).includes('the log passed 1 MB') && stuckLogged() === 1)
+        return (!!small && old.includes(`${lines[lines.length - 1]}\n`) && logOf(b).includes('the log passed 1 MB') && stuckLogged() === warnings)
           || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged() });
-      }
-      // ...and a new spell logs its own line.
+      };
+      results.letGo = await recover('E', 1);
+      // A new spell logs its own line.
       {
         writeFileSync(stuckFile, 'held');
         fill('N');
         await trigger('n');
         const cut = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
         results.newSpell = (!!cut && stuckLogged() === 2) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
-        rmSync(stuckFile, { force: true });
       }
-      // Windows: a real handle on config.old.log, opened by this process (Node opens a file
-      // with delete sharing, as tail -f's does), blocks the plain move; the log is moved or
-      // cut all the same.
+      // A real Windows reader may allow unlink but block the second rename
+      // until close. Start it after a confirmed recovery from the simulated
+      // failure so either a move or a new warning can be observed.
       if (process.platform === 'win32') {
+        results.beforeHandle = await recover('E2', 2);
         const fd = openSync(b.oldLog, 'r');
         try {
           const lines = fill('W');
           await trigger('w');
-          const done = await waitFor(() => sizeOf(b.log) < LOG_TRIM_BYTES / 2 + 4096, 4000, 50);
-          let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
-          results.realHandle = (!!done && (old.includes(`${lines[lines.length - 1]}\n`) || stuckLogged() === 3))
-            || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged(), tries: notes().slice(-3) });
+          const last = `${lines[lines.length - 1]}\n`;
+          const done = await waitFor(() => {
+            const size = sizeOf(b.log);
+            if (size <= 0 || size >= LOG_TRIM_BYTES / 2 + 4096) return false;
+            if (stuckLogged() === 3) return logOf(b).includes(last);
+            return stuckLogged() === 2 && bytes(b.oldLog)?.includes(last);
+          }, 4000, 50);
+          results.realHandle = !!done
+            || JSON.stringify({ log: sizeOf(b.log), oldHasLast: bytes(b.oldLog)?.includes(last), stuck: stuckLogged(), tries: notes().slice(-3) });
         } finally {
           closeSync(fd);
         }
@@ -8133,8 +8495,8 @@ async function testConfigSafety() {
       await s.sc.stop();
       b.remove();
     }
-    check('finding 36 (Sprint 12 review): when config.old.log cannot be replaced, the sidecar removes it and moves the log again (tools/log-stuck-preload.cjs, "replace"); when that fails too ("held") it keeps the newest half of config.log in place, cut at a line, leaves config.old.log as it was, and logs "config.old.log could not be replaced" once per stuck spell (not again at the next trim; again in a new spell after a move went through)' + (process.platform === 'win32' ? '; and a real handle on config.old.log from another process does not leave config.log over 1 MB' : ''),
-      Object.values(results).length === (process.platform === 'win32' ? 6 : 5) && Object.values(results).every((v) => v === true), JSON.stringify(results));
+    check('finding 36 (Sprint 12 review): when config.old.log cannot be replaced, the sidecar removes it and moves the log again (tools/log-stuck-preload.cjs, "replace"); when that fails too ("held") it keeps the newest half of config.log in place, cut at a line, leaves config.old.log as it was, and logs "config.old.log could not be replaced" once per stuck spell (not again at the next trim; again in a new spell after a move went through)' + (process.platform === 'win32' ? '; and after recovery a real Windows reader leaves the latest line in the moved or trimmed log' : ''),
+      Object.values(results).length === (process.platform === 'win32' ? 7 : 5) && Object.values(results).every((v) => v === true), JSON.stringify(results));
   }
 
   // Finding 33 of the Sprint 12 review (the owner's ruling of 2026-11-28): a tournament URL
@@ -9710,8 +10072,10 @@ function testDocsSweep() {
       startFail: readme.includes('If the sidecar stops by itself after it has started, the reason is the last line there.') && readme.includes('writes nothing there, so the last line is left over from an earlier run'),
       upgrade: readme.includes('press **Poll now** once (it turns polling on and leaves it on)') && readme.includes('**Set** with the URL already set pushes nothing.') && !readme.includes('press **Set** or **Poll now**'),
       logo: readme.includes('The logo is an http(s) address, or a path on Streamer.bot\'s HTTP server.') && !/'\.svg'/.test(mockSrc) && readme.includes('serves `.svg` files as `application/octet-stream`'),
-      challongeLanguage: detectPlatform(lang)?.name === 'challonge' && detectPlatform(lang).parseId(lang) === 'fr'
-        && readme.includes('A Challonge address with a language in it, such as `https://challonge.com/fr/blko42`, is not handled yet: it is read as the tournament `fr`.'),
+      challongeLanguage: detectPlatform(lang)?.name === 'challonge' && detectPlatform(lang).parseId(lang) === 'blko42'
+        && detectPlatform(`${lang}/standings`)?.parseId(`${lang}/standings`) === 'blko42'
+        && readme.includes('these work too: a start.gg admin page\'s address, and a Challonge address in another language (`challonge.com/fr/…`) or of a bracket\'s sub-page (`…/standings`).')
+        && !readme.includes('is not handled yet'),
       announceRestart: readme.includes('The crawl then comes back from its first item. With nothing new, it comes back where it paused.'),
       milestones: same(metrics, ['followers', 'subs', 'tips', 'cheers']) && readme.includes('as `"streamElements": { "jwtToken": "…" }`') && readme.includes('(`followers`, `subs`, `tips`, `cheers`; 0 = off)')
         && !readme.includes('the ticker announces every time a counter crosses a step'),
@@ -10323,6 +10687,7 @@ try {
   await testDetection();
   await testFetchWrapper();
   await testStartggPaging();
+  await testChallongeResponses();
   await testSidecarBlocks();
   testPanelCoreVm();
   testDocsSweep();

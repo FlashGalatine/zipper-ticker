@@ -413,12 +413,11 @@ settings, leaving unsubmitted edits alone. If a hand edit or load problem
 stopped saving, follow the warning and restart the sidecar instead.
 
 Paste the tournament URL (e.g. `https://challonge.com/blko42` or
-`https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. A
-Challonge address with a language in it, such as
-`https://challonge.com/fr/blko42`, is not handled yet: it is read as the
-tournament `fr`. Paste it without the language part:
-`https://challonge.com/blko42`. An address pasted without `https://` gets it (the box then shows it that way), and
-a start.gg admin page's address works too. An address longer than 2048
+`https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. An
+address pasted without `https://` gets it (the box then shows it that way), and
+these work too: a start.gg admin page's address, and a Challonge address in
+another language (`challonge.com/fr/…`) or of a bracket's sub-page
+(`…/standings`). An address longer than 2048
 characters is refused: the status line says so, and the URL set stays. A start.gg tournament URL works when
 the tournament has one event; when it has several, the status line says "paste
 a specific event URL" and names them: paste that event's own URL. **Set**
@@ -578,6 +577,22 @@ message is set on the control page, or from a Stream Deck with the
 
 ¹ The keyless start.gg proxy may reject the sets query; if it 400s, add an API
 key (start.gg → developer settings).
+
+On Challonge, `team.challonge.com/fr/ab/standings` selects bracket `ab`
+on `team.challonge.com`. Public bracket requests use HTTPS on the default
+port and drop the pasted query. A keyed request falls back to that page
+only for an HTTP 404. If the control page reports “Challonge API: the
+answer was not JSON”, the API returned an unreadable answer. Check the
+connection and retry. If Zipper cannot read the public page, check the
+link and confirm that visitors can see the published bracket. If the
+bracket is empty, check that matches have been generated.
+
+A regional prefix such as `pt-BR` or `pt_BR` is skipped even when the
+bracket name is `log` or `standings`. If the API omits a requested list
+or sends malformed entries, Zipper reports an unexpected response shape,
+keeps the last good result and retries while polling is on. On public
+brackets, unreported scores stay blank. A real zero counts. A forfeit
+needs an explicit winner before that player is highlighted.
 
 Zipper follows a site's redirect only on that site: only for a plain read (not
 start.gg's queries), only to an `https://` address on the same host or another

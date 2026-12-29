@@ -8,7 +8,7 @@
 //     participant list (id → display name), and every match with `state`
 //     ('pending'|'open'|'complete'), `round` (negative = losers side),
 //     `scores_csv` ("3-1"), `winner_id`, and `suggested_play_order`.
-//   • Scrape (fallback without an API key):
+//   • Public embed (no API key or the keyed request returned HTTP 404):
 //       GET https://[<subdomain>.]challonge.com/<slug>/module
 //     The public bracket-embed page hydrates a Redux store
 //     (`window._initialStoreState['TournamentStore']`) whose `matches_by_round`
@@ -20,7 +20,32 @@
 import { guardedFetch, statusError, BROWSER_USER_AGENT } from './guarded-fetch.js';
 
 const API_BASE = 'https://api.challonge.com/v1';
-const TOURNAMENT_STORE_RE = /window\._initialStoreState\['TournamentStore'\]\s*=\s*/;
+const STORE_PREFIX = 'window._initialStoreState[';
+
+// The bracket's slug in a challonge.com URL (ZIP-20), based on Tally's
+// roster/platforms/challonge.js with a separate rule for regional locales.
+// First path segments that are Challonge's own pages, never a bracket.
+const RESERVED = new Set(['tournaments', 'communities', 'users', 'events', 'teams', 'games', 'search',
+  'settings', 'session', 'user_session', 'dashboard', 'about', 'pricing', 'api', 'module']);
+
+// Pages under a bracket ("/mytourney/standings"). When one of these follows a
+// two-letter first segment, that segment is the bracket, not a language.
+const SUBPAGES = new Set(['standings', 'participants', 'module', 'log', 'discussion', 'stations',
+  'announcements', 'settings', 'matches', 'groups', 'predictions', 'attachments', 'registrations']);
+
+// The bracket slug in a challonge.com URL, or null. A leading locale segment
+// ("/fr/mytourney", "/pt_BR/mytourney") is skipped; Challonge's own pages are refused.
+export function challongeSlug(url) {
+  const segs = url.pathname.split('/').filter(Boolean);
+  if (segs.length >= 2) {
+    const regional = /^[a-z]{2}[_-][a-z]{2}$/i.test(segs[0]);
+    const language = /^[a-z]{2}$/i.test(segs[0]) && !SUBPAGES.has(segs[1].toLowerCase());
+    if (regional || language) segs.shift();
+  }
+  const slug = segs[0];
+  if (!slug || RESERVED.has(slug.toLowerCase())) return null;
+  return slug;
+}
 
 export const challonge = {
   name: 'challonge',
@@ -45,7 +70,7 @@ export const challonge = {
       const url = new URL(raw);
       if (!/(^|\.)challonge\.com$/i.test(url.hostname)) return null;
       const subdomain = url.hostname.replace(/\.?challonge\.com$/i, '').replace(/\.$/, '');
-      slug = url.pathname.replace(/^\/+/, '').split(/[\/?#]/)[0];
+      slug = challongeSlug(url);
       if (!slug) return null;
       if (subdomain && subdomain !== 'www') return `${subdomain}-${slug}`;
       return slug;
@@ -62,7 +87,7 @@ export const challonge = {
         // The v1 API 404s any tournament the key's account doesn't own —
         // public brackets run by someone else included. Fall back to the
         // public scrape for those; other API errors (auth, rate limit) rethrow.
-        if (!/\b404\b/.test(err?.message || '')) throw err;
+        if (err?.status !== 404) throw err;
       }
     }
     return fetchViaScrape(originalUrl, tournamentId, signal);
@@ -79,21 +104,37 @@ async function fetchViaApi(tournamentId, apiKey, signal) {
   if (!res.ok) {
     throw statusError(`Challonge API ${res.status}: ${res.text.slice(0, 200) || res.statusText}`, res);
   }
-  const body = res.json();
+  // A proxy or login page can answer 200. Never quote its contents in a
+  // parser error that will be broadcast to every connected overlay.
+  let body;
+  try { body = res.json(); } catch { throw new Error('Challonge API: the answer was not JSON'); }
   return normalizeChallongeApi(body);
+}
+
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function validApiEntry(entry, key) {
+  const item = entry?.[key];
+  if (!record(item)) return false;
+  const id = item.id;
+  if (typeof id !== 'number' && !(typeof id === 'string' && /^\d+$/.test(id))) return false;
+  return Number.isSafeInteger(Number(id)) && Number(id) > 0;
 }
 
 // Pure normalizer (fixture-tested by verify.mjs). `body` is the raw
 // /tournaments/<id>.json response: { tournament: { ..., participants, matches } }.
 export function normalizeChallongeApi(body) {
   const t = body?.tournament;
-  if (!t) throw new Error('Unexpected Challonge response shape (no tournament)');
+  // Both lists were explicitly requested. Never let a partial response
+  // replace the last good result or stop polling a supposedly finished event.
+  if (!record(t) ||
+      !Array.isArray(t.participants) || !t.participants.every(e => validApiEntry(e, 'participant')) ||
+      !Array.isArray(t.matches) || !t.matches.every(e => validApiEntry(e, 'match'))) {
+    throw new Error('Challonge API: the answer was not the expected shape');
+  }
 
   const names = new Map();
   const standings = [];
-  for (const entry of Array.isArray(t.participants) ? t.participants : []) {
-    const p = entry?.participant;
-    if (!p?.id) continue;
+  for (const { participant: p } of t.participants) {
     const name = String(p.display_name || p.name || p.username || '').trim();
     names.set(Number(p.id), name || `#${p.id}`);
     // Group-stage matches reference group_player_ids, not the participant id.
@@ -112,8 +153,7 @@ export function normalizeChallongeApi(body) {
   standings.sort((a, b) => a.placement - b.placement);
   const nameOf = (id) => (id == null ? 'TBD' : (names.get(Number(id)) || 'TBD'));
 
-  const rawMatches = (Array.isArray(t.matches) ? t.matches : [])
-    .map((e) => e?.match).filter(Boolean);
+  const rawMatches = t.matches.map(e => e.match);
   const isDouble = /double/i.test(String(t.tournament_type || ''));
   const rounds = rawMatches.map((m) => Number(m.round) || 0);
   const maxWin = Math.max(0, ...rounds);
@@ -193,7 +233,7 @@ function roundLabel(round, maxWin, minLose, isDouble) {
   return '';
 }
 
-// ── Scrape path (no API key) ──────────────────────────────────────────────────
+// ── Public bracket embed ──────────────────────────────────────────────────────
 
 async function fetchViaScrape(originalUrl, tournamentId, signal) {
   const moduleUrl = deriveModuleUrl(originalUrl, tournamentId);
@@ -207,17 +247,17 @@ async function fetchViaScrape(originalUrl, tournamentId, signal) {
     signal,
   });
   if (!res.ok) {
-    throw statusError(`Challonge ${res.status}: ${res.statusText} (no api key configured; fell back to public scrape)`, res);
+    throw statusError(`Challonge public bracket: HTTP ${res.status}. Check the link and public access, then retry.`, res);
   }
   const html = res.text;
   const store = extractTournamentStore(html);
   if (!store) {
-    throw new Error('Challonge: could not extract TournamentStore from embed page (set "challongeApiKey" in config.json for the authoritative API path)');
+    throw new Error('Challonge: could not extract TournamentStore from the public bracket. Check the link and confirm the bracket is published.');
   }
   // The store itself carries no tournament name — pull it from the page title
   // ("Solution to Sunday 7: … - Challonge").
   const title = (html.match(/<title>([^<]*)<\/title>/i)?.[1] ?? '')
-    .replace(/\s*-\s*Challonge\s*$/i, '')
+    .replace(/-\s*Challonge\s*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
   return normalizeChallongeStore(store, title);
@@ -263,7 +303,7 @@ export function normalizeChallongeStore(store, pageTitle = '') {
         if (m?.winner_id != null) {
           if (p1?.id != null && Number(m.winner_id) === Number(p1.id)) winner = 1;
           else if (p2?.id != null && Number(m.winner_id) === Number(p2.id)) winner = 2;
-        } else if (s1 != null && s2 != null && s1 !== s2) {
+        } else if (s1 != null && s2 != null && s1 >= 0 && s2 >= 0 && s1 !== s2) {
           winner = s1 > s2 ? 1 : 2;
         }
       }
@@ -281,7 +321,7 @@ export function normalizeChallongeStore(store, pageTitle = '') {
   }
 
   if (!matches.length) {
-    throw new Error('Challonge: bracket has no matches yet (pending tournaments without a generated bracket can\'t be scraped — set "challongeApiKey" to use the API instead)');
+    throw new Error('Challonge: bracket has no matches yet. Check that the bracket has been generated.');
   }
   const standings = deriveStandings(matches, depthById);
   return {
@@ -363,21 +403,26 @@ function extractStoreScores(m) {
 }
 
 function numOrNull(v) {
+  if (typeof v !== 'number' && !(typeof v === 'string' && v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
 
-function deriveModuleUrl(originalUrl, tournamentId) {
-  // Prefer the original URL the operator pasted — it carries the right host.
+// The embed page's address (exported for verify.mjs). Always https and the default port,
+// whatever was pasted, with the bracket's slug (challongeSlug: past a locale segment,
+// before a sub-page), as Tally does.
+export function deriveModuleUrl(originalUrl, tournamentId) {
+  // Only a bare id needs the fallback. A rejected URL must stay rejected,
+  // even if a caller also supplied a plausible tournament id.
   if (originalUrl) {
-    try {
-      const u = new URL(originalUrl);
-      if (/(^|\.)challonge\.com$/i.test(u.hostname)) {
-        const slug = u.pathname.replace(/^\/+/, '').split(/[\/?#]/)[0];
-        if (slug) return `${u.origin}/${slug}/module`;
-      }
-    } catch {
-      // Bare slug — fall through to challonge.com root.
+    let u;
+    try { u = new URL(originalUrl); } catch {
+      if (!/^[a-z0-9_-]+$/i.test(originalUrl)) return null;
+    }
+    if (u) {
+      if (!/(^|\.)challonge\.com$/i.test(u.hostname)) return null;
+      const slug = challongeSlug(u);
+      return slug ? `https://${u.hostname}/${slug}/module` : null;
     }
   }
   if (tournamentId && /^[a-z0-9_-]+$/i.test(tournamentId)) {
@@ -386,28 +431,71 @@ function deriveModuleUrl(originalUrl, tournamentId) {
   return null;
 }
 
-function extractTournamentStore(html) {
-  const re = /<script[^>]*>([\s\S]*?)<\/script>/g;
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    const body = m[1];
-    if (!TOURNAMENT_STORE_RE.test(body)) continue;
-    const idx = body.search(TOURNAMENT_STORE_RE);
-    if (idx < 0) continue;
-    const after = body.slice(idx).replace(TOURNAMENT_STORE_RE, '');
-    const json = consumeJsonObject(after);
-    if (!json) continue;
-    try { return JSON.parse(json); } catch { /* try next match */ }
+// A genuine empty bracket gets pending guidance, but must not mask a
+// populated store later on the page. Return null for malformed containers.
+function matchCount(store) {
+  const rounds = store?.matches_by_round;
+  if (!record(rounds)) return null;
+  let count = 0;
+  for (const [key, matches] of Object.entries(rounds)) {
+    if (!Number.isSafeInteger(Number(key)) || String(Number(key)) !== key || !Array.isArray(matches)) return null;
+    if (!matches.every(m => record(m) && (m.id != null || typeof m.state === 'string' ||
+        record(m.player1) || record(m.player2)))) return null;
+    count += matches.length;
   }
-  return null;
+  return count;
 }
 
-// Walk balanced braces, respecting strings and escapes, to find the end of
-// the `{...}` JSON object that begins at position 0.
-function consumeJsonObject(s) {
-  if (s[0] !== '{') return null;
+// Scan disjoint scripts. Neither a missing '>' nor a missing closing tag
+// should restart a search over the rest of the page at every '<script'.
+// Only parse the assigned JSON object, never the surrounding JavaScript.
+export function extractTournamentStore(html) {
+  const open = /<script(?=[\s/>])/gi;
+  const close = /<\/script\s*>/gi;
+  const assignment = /window\._initialStoreState\[(?:'TournamentStore'|"TournamentStore")\]\s*=\s*/g;
+  let empty = null;
+  while (open.exec(html)) {
+    let pos = open.lastIndex;
+    while (pos < html.length && html[pos] !== '>') {
+      const c = html[pos++];
+      if (c === '"' || c === "'") {
+        const end = html.indexOf(c, pos);
+        if (end < 0) return empty;
+        pos = end + 1;
+      }
+    }
+    if (pos === html.length) return empty;
+    const start = pos + 1;
+    close.lastIndex = start;
+    const end = close.exec(html);
+    if (!end) return empty;
+    open.lastIndex = close.lastIndex;
+
+    const body = html.slice(start, end.index);
+    assignment.lastIndex = 0;
+    while (assignment.exec(body)) {
+      const from = assignment.lastIndex;
+      if (body[from] !== '{') continue;
+      // Skip every character examined even if the candidate was malformed.
+      // Markers inside JSON strings do not start another assignment.
+      const until = objectEnd(body, from);
+      assignment.lastIndex = until;
+      if (body[until - 1] !== '}') continue;
+      let store;
+      try { store = JSON.parse(body.slice(from, until)); } catch { continue; }
+      const count = matchCount(store);
+      if (count > 0) return store;
+      if (count === 0) empty ??= store;
+    }
+  }
+  return empty;
+}
+
+// Return the first unconsumed offset. A new assignment outside a string
+// cannot be part of a JSON object, so resume there after an unclosed one.
+function objectEnd(s, start) {
   let depth = 0, inStr = false, esc = false;
-  for (let i = 0; i < s.length; i++) {
+  for (let i = start; i < s.length; i++) {
     const c = s[i];
     if (inStr) {
       if (esc) { esc = false; continue; }
@@ -415,12 +503,13 @@ function consumeJsonObject(s) {
       if (c === '"') inStr = false;
       continue;
     }
+    if (c === 'w' && s.startsWith(STORE_PREFIX, i)) return i;
     if (c === '"') { inStr = true; continue; }
     if (c === '{') depth++;
     else if (c === '}') {
       depth--;
-      if (depth === 0) return s.slice(0, i + 1);
+      if (depth === 0) return i + 1;
     }
   }
-  return null;
+  return s.length;
 }
