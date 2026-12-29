@@ -183,7 +183,7 @@ import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { FORBIDDEN_PORTS, REPO_CONFIG_FILES, FENCE_PRELOAD, connectRefusal, listenRefusal, refuseForbiddenPorts, installProcessFence, waitMockUp } from './tools/suite-fence.mjs';
 
 import { detectPlatform, PLATFORMS } from './platforms/index.js';
@@ -3556,7 +3556,7 @@ function sidecarEnvProblem(env) {
   const why = connectRefusal(u.hostname.replace(/^\[|\]$/g, ''), Number(u.port || (u.protocol === 'wss:' ? 443 : 80)));
   return why ? `its Streamer.bot address ${url} would be ${why}` : null;
 }
-function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit = false, fenceExpected = false } = {}) {
+function startSidecar(label, env, { allowStub = true, nodeArgs = [], sidecarArgs = [], expectExit = false, fenceExpected = false } = {}) {
   const sc = { label, out: '', err: '', stopping: false, exited: false, code: null, fenceLines: 0 };
   const base = { ...process.env };
   for (const k of Object.keys(base)) if (SHELL_ENV_DROPPED.includes(k.toUpperCase())) delete base[k];
@@ -3564,7 +3564,7 @@ function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit 
   const fullEnv = { ...base, SB_WS_URL: WS_URL, SB_WS_PORT: String(WS_PORT), ...env };
   const problem = sidecarEnvProblem(fullEnv);
   if (problem) throw new Error(`the suite refused to start ${label}: ${problem}`);
-  sc.proc = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, ...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs')], {
+  sc.proc = track(spawn(process.execPath, ['--require', FENCE_PRELOAD, ...nodeArgs, resolve(__dirname, 'zipper-sidecar.mjs'), ...sidecarArgs], {
     env: fullEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
@@ -3594,6 +3594,160 @@ function startSidecar(label, env, { allowStub = true, nodeArgs = [], expectExit 
   };
   sidecars.push(sc);
   return sc;
+}
+
+// ZIP-28/29. Exercise real sidecars against a private endpoint before the usual mock
+// owns it. Both bots can share an instance ID. Only their Hello names differ.
+async function testProfiles() {
+  console.log('\n[0d] Startup and handoff between Streamer.bot profiles');
+  const dir = join(TMP_DIR, 'profiles');
+  await mkdir(dir);
+  const config = join(dir, 'config.json'), profile = join(dir, 'zipper-profile.json');
+  const initial = JSON.stringify({ message: { enabled: true, text: 'Desk A only' } });
+  await writeFile(config, initial);
+  const pin = { instanceName: 'Desk A', guardPort: GUARD_PORT };
+  const env = { ZIPPER_CONFIG: config, ZIPPER_GUARD_PORT: String(GUARD_PORT) };
+  const launch = (label, extra = {}, options = {}) => startSidecar(label, { ...env, ...extra }, { expectExit: true, ...options });
+  const launchArgs = ['--profile-port=' + GUARD_PORT];
+  const hello = (ws, name) => ws.send(JSON.stringify({ request: 'Hello', info: { instanceId: 'clone', name } }));
+  const command = (ws, name, value) => ws.send(JSON.stringify({
+    event: { source: 'General', type: 'Custom' }, data: { type: 'ticker:command', command: name, value },
+  }));
+  let sc, server;
+  const visits = [];
+  try {
+    // A launcher with a required profile may never degrade to a single-bot launch.
+    for (const [label, local, args = launchArgs] of [
+      ['missing profile', null], ['invalid JSON', '{ "instanceName": "private"'],
+      ['blank name', JSON.stringify({ ...pin, instanceName: ' ' })],
+      ['invalid guard', JSON.stringify({ ...pin, guardPort: 65536 })],
+      ['invalid key preference', JSON.stringify({ ...pin, allowEnvKeys: 'true' })],
+      ['launcher port mismatch', JSON.stringify(pin), ['--profile-port=' + SE_GUARD_PORT]],
+    ]) {
+      if (local !== null) await writeFile(profile, local);
+      sc = launch(label, {}, { sidecarArgs: args });
+      await waitFor(() => sc.gone() || sc.out.includes('SB WS error'));
+      check('profile: ' + label + ' stops before a connection or config edit', sc.code === 1 &&
+        sc.out.includes('profile.json') && !sc.out.includes('private') && await readFile(config, 'utf8') === initial);
+      await sc.stop();
+    }
+
+    await writeFile(profile, JSON.stringify(pin));
+    sc = launch('profile guard denied', { ZIPPER_TEST_GUARD_ERROR: 'EACCES' }, { nodeArgs: ['--require', PRELOAD_GUARD_ERROR] });
+    await waitFor(() => sc.gone() || sc.out.includes('SB WS error'));
+    check('profile: a denied guard never runs unprotected, including a manual launch', sc.code === 1 && sc.out.includes('guard port error'));
+    await sc.stop();
+
+    sc = launch('profile handoff', {}, { sidecarArgs: launchArgs });
+    check('profile: waits with its own guard while the bot is unavailable',
+      !!await waitFor(() => sc.out.includes('SB WS error')) && !sc.gone() && await portAnswers(GUARD_PORT));
+    server = new WebSocketServer({ port: WS_PORT, host: '127.0.0.1' });
+    await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+    server.on('connection', (ws) => {
+      const frames = [];
+      visits.push({ ws, frames });
+      ws.on('message', raw => {
+        const m = JSON.parse(raw.toString());
+        frames.push(m);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
+        if (m.action?.name === 'Ticker Command') command(ws, m.args.command, m.args.value);
+      });
+    });
+    const first = await waitFor(() => visits[0], 6000);
+    if (!first) throw new Error('The profile sidecar did not retry');
+    command(first.ws, 'setMessageText', 'Other desk');
+    await sleep(300);
+    check('profile: no subscription, status, push or command before Hello',
+      first.frames.length === 0 && await readFile(config, 'utf8') === initial);
+    hello(first.ws, pin.instanceName);
+    const push = await waitFor(() => first.frames.find(f => f.action?.name === 'Ticker Push'));
+    check('profile: a match releases the subscription, status and the original message',
+      first.frames[0]?.request === 'Subscribe' && first.frames.some(f => f.args?.command === '__status') &&
+      push?.args?.tickerPayload.includes('Desk A only') && await readFile(config, 'utf8') === initial);
+    first.ws.terminate();
+    const silent = await waitFor(() => visits[1], 6000);
+    if (!silent) throw new Error('No profile reconnect');
+    command(silent.ws, 'setMessageText', 'Still not identified');
+    const other = await waitFor(() => visits[2], 11000);
+    check('profile: a missing Hello times out without publishing or accepting a command',
+      !!other && silent.frames.length === 0 && await readFile(config, 'utf8') === initial);
+    if (other) {
+      hello(other.ws, 'Desk B');
+      await waitFor(sc.gone, 2000);
+      check('profile: a surviving process stops on the other bot before sending any data',
+        sc.code === 1 && other.frames.length === 0 && !await portAnswers(GUARD_PORT) &&
+        sc.out.includes('profile.json') && !sc.out.includes('Desk B'));
+    }
+    await sc.stop();
+
+    // Complete a real stub poll after A disconnects. B's Hello forces the
+    // surviving sidecar to exit, taking its in-memory owed push with it.
+    const hold = join(dir, 'hold');
+    await writeFile(hold, '');
+    await writeFile(join(dir, 'final.json'), JSON.stringify({
+      tournamentName: 'Desk A final', state: 'completed', stubHoldFile: TMP_REL + '/profiles/hold',
+      matches: [], standings: [{ placement: 1, name: 'Winner A' }],
+    }));
+    await writeFile(config, JSON.stringify({
+      autoStart: true, autoSchedule: true, tournamentUrl: 'stub:' + TMP_REL + '/profiles/final.json',
+    }));
+    const before = visits.length;
+    sc = launch('profile completing offline', {}, { sidecarArgs: launchArgs });
+    const active = await waitFor(() => visits[before]);
+    if (!active) throw new Error('No initial connection for the final');
+    hello(active.ws, pin.instanceName);
+    if (!await waitFor(() => sc.out.includes('stub: holding the poll'))) throw new Error('Final poll did not start');
+    active.ws.terminate();
+    const next = await waitFor(() => visits[before + 1], 6000);
+    if (!next) throw new Error('No handoff for the final');
+    await rm(hold);
+    if (!await waitFor(() => sc.out.includes('polling auto-stopped'))) throw new Error('Final poll did not complete');
+    hello(next.ws, 'Desk B');
+    await waitFor(sc.gone, 2000);
+    check('profile: offline completion keeps restart intent without sending the final to the other bot',
+      sc.code === 1 && !next.frames.length && (await readJsonFile(config))?.autoStart === true);
+    await sc.stop();
+    sc = launch('profile returning to final', {}, { sidecarArgs: launchArgs });
+    const back = await waitFor(() => visits[before + 2]);
+    if (!back) throw new Error('No connection after the handoff');
+    hello(back.ws, pin.instanceName);
+    const final = await waitFor(() => back.frames.find(f => f.action?.name === 'Ticker Push'));
+    check('profile: the original bot gets the final on restart and the confirmed push clears restart intent',
+      final?.args?.tickerPayload.includes('Winner A') &&
+      !!await waitFor(async () => (await readJsonFile(config))?.autoStart === false));
+    await sc.stop();
+
+    // No external requests. The stand-in records only the host chosen by the
+    // adapter. Start polling on launch to test that polling also waits for Hello.
+    for (const [label, local, host] of [
+      ['default', pin, 'challonge.com'],
+      ['opt-in', { ...pin, allowEnvKeys: true }, 'api.challonge.com'],
+    ]) {
+      const fake = 'zipverify-synthetic-machine-key';
+      const requestLog = join(dir, label + '.log');
+      await writeFile(config, JSON.stringify({ autoStart: true, tournamentUrl: 'https://challonge.com/blko42' }));
+      await writeFile(profile, JSON.stringify(local));
+      const index = visits.length;
+      sc = launch('profile keys ' + label, { CHALLONGE_API_KEY: fake, ZIPPER_TEST_FAKE_FETCH_LOG: requestLog },
+        { nodeArgs: ['--require', PRELOAD_FAKE_FETCH] });
+      const bot = await waitFor(() => visits[index]);
+      if (!bot) throw new Error('No connection for profile keys');
+      await sleep(180);
+      check('profile: no polling before the matching Hello (' + label + ')', !existsSync(requestLog) && !bot.frames.length);
+      hello(bot.ws, pin.instanceName);
+      const requested = await waitFor(async () => (await readJsonFile(requestLog))?.host);
+      check('profile: machine key ' + label + ' selects ' + host + ' without persisting or logging it',
+        requested === host && !sc.out.includes(fake) && !(await readFile(config, 'utf8')).includes(fake), requested);
+      await sc.stop();
+    }
+  } finally {
+    if (sc) await sc.stop();
+    if (server) {
+      for (const ws of server.clients) ws.terminate();
+      await new Promise(r => server.close(r));
+    }
+  }
 }
 
 const isStatus = (d) => d && d.type === 'ticker:command' && d.command === '__status';
@@ -9457,7 +9611,9 @@ function testDocsSweep() {
     const mockWs = first(/const WS_PORT = Number\(process\.env\.SB_WS_PORT\) \|\| (\d+);/, mockSrc);
     const lang = 'https://challonge.com/fr/blko42';
     const docs = {
-      tested: readme.includes('(tested on 1.0.4 and 1.0.7 as of Zipper 1.0.14; later releases were checked against a mock of Streamer.bot, and the actions in this version have been compiled only against a stand-in, not yet in Streamer.bot)'),
+      tested: readme.includes('Zipper 1.0.14 was tested on Streamer.bot 1.0.4 and 1.0.7.') &&
+        readme.includes('The automated C# suite uses a stand-in. Verify the installed actions in Streamer.bot before going on air.') &&
+        readme.includes('zipper-profile.json') && readme.includes('--profile-port=7496') && readme.includes('REQUIRE_PROFILE'),
       exception: readme.includes('the one exception, just after a restart, before the bracket has been fetched once: with polling off, or with polling on while the first poll is under way or the bracket site keeps failing')
         && readme.includes('(except just after a restart, before the bracket has been fetched once, as described above)') && !readme.includes('just after a restart with polling off'),
       noSidecar: labels.every((l) => controlHtml.includes(l))
@@ -9691,7 +9847,7 @@ function testDocsSweep() {
   // handler's ticker:command filter names the real echo-loop guard. The sidecar's status
   // comes back as a ticker:command "__status" and passes the filter; dispatch() drops it.
   {
-    const handler = between(sidecar, "sbWs.on('message', (raw) => {", "if (d.type !== 'ticker:command') return;");
+    const handler = between(sidecar, "ws.on('message', (raw) => {", "if (d.type !== 'ticker:command') return;");
     const comment = flat(handler.split('\n').filter((l) => /^\s*\/\//.test(l)).slice(-4).map((l) => l.replace(/^\s*\/\/\s?/, '')).join(' '));
     check('finding 23 (Sprint 12 review): the comment over the ticker:command filter says the sidecar\'s status comes back as a ticker:command "__status" that passes the filter, and that dispatch()\'s __status check is the echo-loop guard; it no longer calls the status a ticker:status broadcast',
       !!handler && comment.includes('__status') && comment.includes('dispatch()') && comment.includes('echo-loop guard') && !/ticker:status broadcasts/.test(handler),
@@ -10088,6 +10244,7 @@ try {
   testDocsSweep();
   await testFence();
   testRenderFixture();
+  await testProfiles();
   await startMock();
   await testPanelCore();
   await testMock();

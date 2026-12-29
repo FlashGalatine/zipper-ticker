@@ -67,6 +67,7 @@
 // why, and the control page shows it. A config.json.tmp left by a crash, or by a save
 // whose write in place failed, is kept while config.json is refused, and configWarning
 // says when it holds a whole copy of the settings.
+// A profile must opt in to inherited API keys with allowEnvKeys in zipper-profile.json.
 // API keys may also come from env: CHALLONGE_API_KEY, STARTGG_API_KEY, used when
 // config.json has none, and never saved to it. A key that is not printable ASCII (a
 // space or a line break inside it) is not used, and configWarning names it. A key
@@ -134,9 +135,38 @@ const LOG_OLD_PATH = `${LOG_BASE}.old.log`;
 const LOG_MAX_BYTES = 1024 * 1024;
 const LOG_KEEP_BYTES = LOG_MAX_BYTES / 2;
 const SB_WS_URL = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
-// Single-instance guard: a second launch (double-click + SB action) exits
-// cleanly instead of double-polling. Greenroom holds 7495; Zipper takes 7496.
-const GUARD_PORT = Number(process.env.ZIPPER_GUARD_PORT) || 7496;
+// A single installation needs no profile. Separate installations each pin the exact
+// Hello name and a different guard port, even when the bots share their WebSocket
+// address and instance ID. The launcher also requires that file and checks its port.
+let expectedInstance = null;
+let allowEnvKeys = true; // Preserve the existing behavior for a single installation.
+let guardPort = Number(process.env.ZIPPER_GUARD_PORT) || 7496;
+// ZIPPER_PROFILE_V1
+async function loadProfile() {
+  const args = process.argv.slice(2).filter(arg => arg.startsWith('--profile-port'));
+  const path = resolve(dirname(CONFIG_PATH), 'zipper-profile.json');
+  let raw;
+  try { raw = await readFile(path, 'utf8'); }
+  catch (err) {
+    if (!args.length && err.code === 'ENOENT') return;
+    log('Cannot read zipper-profile.json beside the config. Stopping before startup.');
+    process.exit(1);
+  }
+  let pin;
+  try { pin = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { /* fixed message below */ }
+  const name = pin?.instanceName, port = pin?.guardPort;
+  if (typeof name !== 'string' || !name.trim() || name !== name.trim() || /[\r\n\0]/.test(name)
+      || !Number.isInteger(port) || port < 1 || port > 65535
+      || (args.length && (args.length !== 1 || args[0] !== '--profile-port=' + port))
+      || (pin.allowEnvKeys !== undefined && typeof pin.allowEnvKeys !== 'boolean')
+      || (process.env.ZIPPER_GUARD_PORT && Number(process.env.ZIPPER_GUARD_PORT) !== port)) {
+    log('Check zipper-profile.json: expected an instanceName and a guardPort matching the launcher and ZIPPER_GUARD_PORT. Stopping.');
+    process.exit(1);
+  }
+  expectedInstance = name;
+  guardPort = port;
+  allowEnvKeys = pin.allowEnvKeys === true;
+}
 // Set by the verify suite. Without it a stub: URL is refused and nothing is read.
 const STUB_ALLOWED = process.env.ZIPPER_ALLOW_STUB === '1';
 
@@ -317,6 +347,7 @@ let eventState = null; // last fetched tournament state (upcoming/in_progress/co
 let eventStartAt = null; // platform's advertised start time (ISO), when it has one
 let waitingUntil = null; // set while auto-scheduling waits before an upcoming event: its next check
 let autoStopped = null; // 'completed' after an automatic stop, for the status line
+let finalPushPending = false; // only meaningful during a profile's automatic stop
 let urlGeneration = 0; // ZIP-02: bumped by every accepted setUrl; a poll keeps the one it began under
 let pollAgain = false; // a pollNow or start that arrived while a poll was in flight
 let pollAbort = null; // the AbortController of the poll in flight
@@ -578,7 +609,7 @@ function checkKey(value) {
 function keyFor(fileValue, field, envName) {
   const fromFile = checkKey(fileValue);
   if (fromFile.refused) { warnConfig(`key:${field}`, badKeyMessage(`${field} in config.json`)); return null; }
-  if (fromFile.key || !envName) return fromFile.key;
+  if (fromFile.key || !envName || !allowEnvKeys) return fromFile.key;
   const fromEnv = checkKey(process.env[envName]);
   if (fromEnv.refused) { warnConfig(`key:${envName}`, badKeyMessage(`${envName} (environment variable)`)); return null; }
   return fromEnv.key;
@@ -758,8 +789,11 @@ async function saveConfig() {
     return;
   }
   if (configEditedByHand) return;
-  // autoStart persists the CURRENT polling intent so a sidecar restart resumes.
-  const text = JSON.stringify({ ...config, autoStart: polling }, null, 2);
+  // A handoff ends the pinned process and discards in-memory retries. Keep
+  // restart intent until this bot queues the final result. An explicit stop
+  // or URL change clears autoStopped and always wins.
+  const retryFinal = autoStopped === 'completed' && finalPushPending;
+  const text = JSON.stringify({ ...config, autoStart: polling || retryFinal }, null, 2);
   try {
     await writeFlushed(TMP_PATH, text);
     // Row 5.4: a hand edit since the last read or write is left as it is.
@@ -1102,6 +1136,7 @@ function afterPoll() {
   if (config.autoSchedule && !consecutiveErrors && eventState === 'completed') {
     polling = false;
     autoStopped = 'completed';
+    finalPushPending = !!expectedInstance && (pushOwed || !pushSettled);
     persist();
     log('event completed — polling auto-stopped');
     return;
@@ -1926,28 +1961,66 @@ function actionNotice() {
   return [...actionErrors].filter(([name]) => name !== 'Ticker Command').map(([, text]) => text).join(' · ');
 }
 
+// sbWs is the send queue's socket. Never expose an open but unidentified socket
+// to it, including for a delayed retry or a poll that finished during a handoff.
+let startedPollingServices = false;
+function startPollingServices() {
+  if (startedPollingServices) return;
+  startedPollingServices = true;
+  startSePolling();
+  if (config.autoStart && config.tournamentUrl) startPolling();
+}
+
 function connectSb() {
-  if (sbWs && sbWs.readyState === WebSocket.OPEN) return;
+  if (sbWs) return;
   try {
-    sbWs = new WebSocket(SB_WS_URL);
-    sbWs.on('open', () => {
-      if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
+    const ws = new WebSocket(SB_WS_URL, expectedInstance ? { handshakeTimeout: 5000 } : {});
+    let helloTimer, mismatch = false;
+    const subscribe = () => {
+      clearTimeout(helloTimer);
+      sbWs = ws;
       // Lowercase `general` — the SB Subscribe case gotcha (delivered events carry
       // capitalized 'General'; a capitalized Subscribe silently receives nothing).
-      sbWs.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
+      ws.send(JSON.stringify({ request: 'Subscribe', id: String(++sbMsgId), events: { general: ['Custom'] } }));
       log(`Connected to Streamer.bot at ${SB_WS_URL}`);
+      if (expectedInstance) startPollingServices();
       pushStatus();
       // ZIP-09: a push that did not get through (Streamer.bot down, still starting, or
       // the action missing) is made good now: the payload the sidecar holds, pushed again.
       // A message-only setup never polls, so no other code path would ever put the
       // configured message on screen after a restart.
       if ((pushOwed && lastPayload) || (!polling && messageBlock())) pushCurrent();
+    };
+    ws.on('open', () => {
+      if (!expectedInstance) return subscribe();
+      helloTimer = setTimeout(() => {
+        log('No Streamer.bot Hello received for this profile. Retrying.');
+        ws.terminate();
+      }, 5000);
     });
-    sbWs.on('close', () => { sbWs = null; sendQueue.close(); scheduleSbReconnect(); });
-    sbWs.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL} with auth OFF?`); });
-    sbWs.on('message', (raw) => {
+    ws.on('close', () => {
+      clearTimeout(helloTimer);
+      if (sbWs === ws) { sbWs = null; sendQueue.close(); }
+      if (!mismatch) scheduleSbReconnect();
+    });
+    ws.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL} with auth OFF?`); });
+    ws.on('message', (raw) => {
       let m;
       try { m = JSON.parse(raw.toString()); } catch { return; }
+      if (sbWs !== ws) {
+        if (m?.request !== 'Hello' || ws.readyState !== WebSocket.OPEN || mismatch) return;
+        if (m.info?.name !== expectedInstance) {
+          mismatch = true;
+          clearTimeout(helloTimer);
+          log('Streamer.bot does not match zipper-profile.json. Stopping without sending any data to this bot.');
+          ws.terminate();
+          // Finish an earlier save for our own profile before releasing its guard.
+          void saveChain.then(() => process.exit(1));
+          return;
+        }
+        subscribe();
+        return;
+      }
       if (m && m.id != null && !m.event) { sendQueue.reply(m); return; } // request acks: replies to our DoActions, and the Subscribe ack
       if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       let d = m.data;
@@ -2012,6 +2085,10 @@ function pushUpdate(payload) {
     if (outcome === 'queued') {
       pushOwed = false;
       if (pushRetryTimer) { clearTimeout(pushRetryTimer); pushRetryTimer = null; }
+      if (autoStopped === 'completed' && finalPushPending) {
+        finalPushPending = false;
+        persist();
+      }
       return;
     }
     lastHash = null;
@@ -2453,13 +2530,17 @@ function acquireGuard() {
     const guard = createServer((socket) => { socket.on('error', () => {}); socket.destroy(); });
     guard.once('error', (err) => {
       if (err.code === 'EADDRINUSE') {
-        log(`Another Zipper sidecar is already running (guard port ${GUARD_PORT} is in use), so this one exits. If none is running, another program holds that port: set ZIPPER_GUARD_PORT to a free one.`);
+        log(`Another Zipper sidecar is already running (guard port ${guardPort} is in use), so this one exits. If none is running, another program holds that port: set ZIPPER_GUARD_PORT to a free one.`);
         process.exit(0);
+      }
+      if (expectedInstance) {
+        log('guard port error: this profile requires its own guard. Stopping.');
+        process.exit(1);
       }
       log(`guard port error: ${err.message} — continuing without the single-instance guard`);
       res();
     });
-    guard.listen(GUARD_PORT, '127.0.0.1', () => { guardHeld = true; guard.on('error', () => {}); res(); });
+    guard.listen(guardPort, '127.0.0.1', () => { guardHeld = true; guard.on('error', () => {}); res(); });
   });
 }
 
@@ -2467,6 +2548,7 @@ async function main() {
   // First, before the guard and the config (row 5.2).
   process.on('uncaughtException', onCrash('an uncaught exception'));
   process.on('unhandledRejection', onCrash('an unhandled promise rejection'));
+  await loadProfile();
   await acquireGuard();
   // From here this instance runs (with the guard port, or without it when the port could
   // not be opened): it trims the log (the line below is the first to, so a log already over
@@ -2479,8 +2561,8 @@ async function main() {
   log(`limits: ${seconds(requestTimeoutMs())} per request, ${seconds(pollDeadlineMs)} per poll, ${seconds(minPollGapMs)} between polls, ${seconds(pushRetryMs)} before an owed push is retried${STUB_ALLOWED ? ' (ZIPPER_ALLOW_STUB=1: the test settings apply)' : ''}`);
   await loadConfig();
   connectSb();
-  startSePolling();
-  if (config.autoStart && config.tournamentUrl) startPolling();
+  // Single-installation mode retains offline polling. A profile waits for its bot.
+  if (!expectedInstance) startPollingServices();
   const shutdown = () => {
     log('shutting down');
     if (pollTimer) clearTimeout(pollTimer);

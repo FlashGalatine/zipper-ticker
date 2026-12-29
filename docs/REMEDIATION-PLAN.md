@@ -2,7 +2,7 @@
 
 Reviewed 28 December 2026 against [main at fd810a0](https://github.com/FlashGalatine/zipper-ticker/commit/fd810a0c4e2fcb6331ea31117ad7a0753b1025b4). Its files match [v1.0.36](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.36). This plan records the review and proposes Sprints 13–19. It changes no installed software.
 
-**Progress on 29 December.** The WebSocket update, NFC ticker port, dock settings and announcement fixes are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The running installations still need a separate handoff. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
+**Progress on 29 December.** The WebSocket update, NFC ticker port, dock settings and announcement fixes are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The operator also approved off-air installation on both profiles with automatic launch and separate data. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
 
 ## What shipped since November
 
@@ -133,7 +133,7 @@ The regression cases cover two docks with identical text, duplicate clicks, chan
 
 ### Sprint 17 · Verify ownership and both installations
 
-Address ZIP-28 and ZIP-29. Before deployment, confirm whether settings should follow the operator or belong to each profile, and which profiles should auto-start. A shared configuration needs an explicit handoff. Separate configurations need independent files, logs and startup selection. Test both directions with different synthetic labels, including a surviving process, an unavailable bot and a bot with a previously stored payload. A later profile decision need not delay adapter review.
+**Decision on 29 December.** Auto-start the sidecar in both installations. Use separate release folders, settings, logs, stored replays and guard ports. Both bots still take turns on the same local servers. The [profile setup](../README.md#switching-profiles) checks the exact Streamer.bot name on every connection, including reconnects. A sidecar that reaches the other bot exits before it can send status or a replay. No optional triggers or chat permissions change.
 
 Back up each profile's actions, triggers, permissions, queues, mappings, config and stored payload. Work on one approved profile at a time off stream. Confirm which process owns the bot endpoint, since these profiles have matching action IDs. Keep the existing command restrictions and leave optional triggers unchanged. Compile only the actions that need updating, preserving launcher paths and references. Place the three bus actions on one dedicated blocking queue per profile. Keep the launcher outside it. Verify one process, startup, command echo, fresh status, push, reload, message and announcement. Complete the clean-folder [setup walk](../README.md#setup) and record what was synthetic. Roll back the affected profile and verify its previous payload if identity, data or queue checks fail.
 

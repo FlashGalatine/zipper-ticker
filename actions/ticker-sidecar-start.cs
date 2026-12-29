@@ -9,6 +9,8 @@
 //   1. EDIT THE `BUNDLE` CONST BELOW to your Zipper repo folder (the one that holds
 //      zipper-sidecar.mjs). Run `npm install` there once first (start-zipper.bat does
 //      it for you): the sidecar needs its `ws` package.
+//      For separate installations, also set REQUIRE_PROFILE to true and GUARD_PORT to
+//      the port in this bundle's zipper-profile.json. See README, "Switching profiles".
 //   2. Streamer.bot -> Actions -> add an action named "Ticker Sidecar Start";
 //      sub-action Core -> C# -> Execute C# Code; paste everything below. Leave it in
 //      the Default queue, not the blocking queue of setup step 1 (README): after a
@@ -54,6 +56,8 @@
 // sidecar that could not open the port (it writes "guard port error" to config.log and
 // runs on without it) answers no probe, so each run starts one more (the warning after a
 // launch says what to do).
+// That fallback is for single installations only. A pinned profile must hold its own
+// guard and match Streamer.bot's Hello before sending anything.
 // Requires node.exe on PATH (Node >= 20).
 
 using System;
@@ -67,6 +71,7 @@ public class CPHInline
     const string BUNDLE = @"C:\path\to\zipper-ticker";
 
     const int GUARD_PORT = 7496; // change it here too if you start the sidecar with ZIPPER_GUARD_PORT
+    static readonly bool REQUIRE_PROFILE = false; // true for each separate installation
 
     // How long it waits, after the launch, for the sidecar to take its guard port.
     const int LAUNCH_WAIT_MS = 3000;
@@ -79,7 +84,7 @@ public class CPHInline
             // one would only exit again, so say what was found instead.
             if (PortOpen(GUARD_PORT))
             {
-                CPH.LogInfo("[Ticker Sidecar Start] port " + GUARD_PORT + " already answers, most likely a Zipper sidecar that is already running, so none was started. After updating Zipper, close the old node process first (Task Manager), then run this action again. If no sidecar is running, another program holds that port: start the sidecar with ZIPPER_GUARD_PORT set to a free port, and set GUARD_PORT at the top of this action to the same port.");
+                CPH.LogInfo("[Ticker Sidecar Start] port " + GUARD_PORT + " already answers, most likely a Zipper sidecar that is already running, so none was started. After updating Zipper, close the old node process first (Task Manager), then run this action again. If no sidecar is running, another program holds that port. Choose a free port and set GUARD_PORT at the top of this action. For a pinned launch, match guardPort in zipper-profile.json. Set ZIPPER_GUARD_PORT to the same port for a single installation or if it is already set.");
                 return true;
             }
             if (!File.Exists(Path.Combine(BUNDLE, "zipper-sidecar.mjs")))
@@ -87,9 +92,17 @@ public class CPHInline
                 CPH.LogWarn("[Ticker Sidecar Start] zipper-sidecar.mjs was not found in BUNDLE = " + BUNDLE + " — edit BUNDLE at the top of this action to the Zipper folder.");
                 return false;
             }
+            // Older releases silently ignore --profile-port and can publish to
+            // the wrong bot before the post-launch guard check runs.
+            if (REQUIRE_PROFILE && (!File.Exists(Path.Combine(BUNDLE, "zipper-profile.json"))
+                || !File.ReadAllText(Path.Combine(BUNDLE, "zipper-sidecar.mjs")).Contains("// ZIPPER_PROFILE_V1")))
+            {
+                CPH.LogWarn("[Ticker Sidecar Start] Check BUNDLE for zipper-profile.json and a profile-aware zipper-sidecar.mjs from the same release. Nothing was started.");
+                return false;
+            }
             var psi = new ProcessStartInfo();
             psi.FileName = "node";
-            psi.Arguments = "zipper-sidecar.mjs";
+            psi.Arguments = "zipper-sidecar.mjs" + (REQUIRE_PROFILE ? " --profile-port=" + GUARD_PORT : "");
             psi.WorkingDirectory = BUNDLE;
             psi.UseShellExecute = true; // do NOT inherit SB's listen sockets (see header)
             psi.WindowStyle = ProcessWindowStyle.Hidden;
@@ -104,6 +117,7 @@ public class CPHInline
             // The warning names the wait it was given (LAUNCH_WAIT_MS), which the loop above has
             // just run out, not the time measured: the last probe can take it a little past.
             if (up) CPH.LogInfo("[Ticker Sidecar Start] launched node zipper-sidecar.mjs in " + BUNDLE + ": it started and holds its guard port " + GUARD_PORT + ". That does not show that it loaded its config or reached Streamer.bot: the control page's status line does.");
+            else if (REQUIRE_PROFILE) CPH.LogWarn("[Ticker Sidecar Start] no profile guard answered in " + BUNDLE + " on port " + GUARD_PORT + ". Check zipper-profile.json, the instance name, config.log and npm install in that folder.");
             // A sidecar that could not open its guard port runs on without it and says so in
             // config.log ("guard port error"); no probe can see it, so the warning names that line.
             else CPH.LogWarn("[Ticker Sidecar Start] node was launched in " + BUNDLE + " but nothing answers on port " + GUARD_PORT + " after about " + (LAUNCH_WAIT_MS + 500) / 1000 + " seconds. It may still be starting. If it never answers, read the last lines of config.log in that folder. A line with \"guard port error\" in it means a sidecar is running without its guard port, which this action cannot see, so each run starts one more: end that node.exe in Task Manager, start the sidecar with ZIPPER_GUARD_PORT set to a free port, and set GUARD_PORT at the top of this action to the same port. With no such line, run npm install in that folder if you have not, or run start-zipper.bat once to see the error.");

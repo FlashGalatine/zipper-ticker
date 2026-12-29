@@ -48,11 +48,12 @@ bracket site ──poll── zipper-sidecar.mjs ──DoAction──▶ Streame
 
 ## Setup
 
-Requires Node ≥ 20, Streamer.bot ≥ 1.0.4 (tested on 1.0.4 and 1.0.7 as of
-Zipper 1.0.14; later releases were checked against a mock of Streamer.bot, and
-the actions in this version have been compiled only against a stand-in, not
-yet in Streamer.bot) with its **WebSocket Server** enabled
-on `127.0.0.1:8080` (authentication OFF) and its **HTTP Server** on `:7474`.
+Requires Node ≥ 20, Streamer.bot ≥ 1.0.4, the **WebSocket Server** enabled
+on `127.0.0.1:8080` (authentication OFF) and the **HTTP Server** on `:7474`.
+Zipper 1.0.14 was tested on Streamer.bot 1.0.4 and 1.0.7.
+The automated C# suite uses a stand-in. Verify the installed actions in
+Streamer.bot before going on air. For multiple installs, read
+[Switching profiles](#switching-profiles) before launching anything.
 
 **Security posture.** Zipper does not use Streamer.bot's WebSocket
 authentication: the sidecar and the pages connect without it, which is why it
@@ -99,15 +100,18 @@ edit its `BUNDLE` path and add SB's application-started trigger to auto-launch
 the sidecar with Streamer.bot. It writes to Streamer.bot's log what it found:
 a sidecar already running (nothing started), a `BUNDLE` without
 `zipper-sidecar.mjs` in it, or, after the launch, whether the sidecar took its
-port within about 3 seconds. If it did not, read the last lines of `config.log`
+port within about 3 seconds.
+
+**Single installation.** Check whether the port answered. If it did not,
+read the last lines of `config.log`
 in that folder: a line with "guard port error" in it means a sidecar is running
 without its guard port, which the action cannot see, so each run of it starts
 one more. End that `node.exe` (see step 4), start the sidecar with
 `ZIPPER_GUARD_PORT` set to a free port, and set `GUARD_PORT` at the top of the
 action to the same port. With no such line, run `npm install` there, or run
-`start-zipper.bat` once to see the error. An older paste keeps working;
-re-pasting it is optional, and means entering `BUNDLE` again (`System.dll`
-stays on the References tab).
+`start-zipper.bat` once to see the error. You can keep the old launcher for
+a single installation. If you update it, enter `BUNDLE` again. `System.dll`
+stays on the References tab.
 
 **Put the three bus actions in one blocking queue.** In Streamer.bot's
 **Action Queues** tab, add a queue with **Blocking** ticked, then set
@@ -230,7 +234,7 @@ from the `CHALLONGE_API_KEY` or `STARTGG_API_KEY` environment variable, used
 when `config.json` has none; the sidecar never writes it into `config.json`.
 A key in `config.json` wins over the environment's, so a key an older version
 of Zipper copied there from the environment overrides the variable until you
-remove it from the file.
+remove it from the file. With a profile file, environment keys require the opt-in below.
 
 The sidecar saves the control page's settings in `config.json` too. When it
 loads the file it pulls each number into range without a warning:
@@ -262,7 +266,8 @@ action started runs hidden, with no window: end its `node.exe` in Task Manager
 (on the Details tab; if several `node.exe` are listed, right-click a column
 header, choose Select columns and tick Command line: that column shows the one
 running `zipper-sidecar.mjs`), then run the action, or
-`start-zipper.bat`, again. Running the action while a sidecar is up starts
+`start-zipper.bat`, again. For a single installation the same warning
+applies. Running the action while a sidecar is up starts
 nothing, as long as that sidecar holds its guard port: one that could not open
 it writes "guard port error" to `config.log`, runs on without it and is not
 seen, so each run of the action starts one more (see step 1).
@@ -321,6 +326,57 @@ by an older version, which did not replace keys by labels. With polling on, the
 first good poll after the restart makes that push by itself; with polling off
 and the message on, the sidecar makes it when it connects to Streamer.bot.
 **Set** with the URL already set pushes nothing.
+
+#### Switching profiles
+
+Two installations that take turns on the same WebSocket port can have the
+same action IDs and even the same instance ID. Use **different Streamer.bot
+instance names**. This check prevents a mix-up between trusted local bots.
+The name comes from the WebSocket Hello and provides no authentication.
+
+1. Work off air. Back up each installation's actions, references, queues,
+   command permissions, triggers, HTTP maps, stored `ticker.payload`, config
+   and OBS placement. Stop any older sidecar before the first switch.
+2. Give each profile its own release folder. Run `npm ci --omit=dev` and
+   `npm ls ws` in each. Keep `config.json`, its log and any rotated copy in
+   that folder. Check the saved replay separately. A cloned bot may already
+   hold the other channel's message or scores. Archive and clear that replay
+   before loading a source on the new channel. Start new tournament settings
+   from `config.example.json`. Leave machine-wide path overrides unset.
+3. Next to each `config.json`, save a UTF-8 file named `zipper-profile.json`.
+   Use the exact name reported by that bot and a different free loopback
+   guard port for each installation. For example, one file might contain
+   `{"instanceName":"Desk A","guardPort":7496}` and the other
+   `{"instanceName":"Desk B","guardPort":7516}`. Keep these files local.
+   Profiles ignore inherited Challonge and start.gg keys by default. To let
+   just one use those keys, add `"allowEnvKeys": true` to its profile file.
+   This preserves redaction in both profiles and keeps inherited keys out
+   of saved tournament settings.
+4. For each bot, map the folders in step 2 to its own copy. Compile the new
+   **Ticker Sidecar Start** with its own `BUNDLE`, `REQUIRE_PROFILE` set to
+   `true` and `GUARD_PORT` set to the matching number. Keep the application
+   start trigger on this action in Default. Auto-launch starts the helper.
+   The saved polling switch controls whether it fetches a bracket.
+   The pinned launcher checks for both the profile file and a compatible
+   sidecar before starting Node. Update them together.
+5. Close the old dock and hide the source. Wait for saves to finish. Close
+   the first bot completely before starting the other one. Refresh the dock
+   and browser source to discard old drafts and frames. Check the first
+   replay, current URL, message and a fresh status before showing the ticker.
+   Confirm a single matching process and a recent connection in that folder's
+   `config.log`. If anything differs, stay off air, stop the new helper and
+   restore that profile's files, bindings, replay and source from its backup.
+
+A pinned sidecar checks **every** connection before subscribing, publishing
+or accepting commands. It retries if the bot is offline or sends no Hello.
+It exits on a different name, a broken profile file or a failed guard bind.
+If the event ends while disconnected, polling pauses. The saved polling
+switch stays on until the bot queues the final update, so a fresh launch
+can fetch the result again. An explicit stop cancels that restart.
+For a manual start, use `node zipper-sidecar.mjs --profile-port=7496` with
+the number for that folder. The flag requires the file even if it went
+missing. A plain launch also reads the file when present. With no file or
+flag, existing single installations keep their previous behavior.
 
 ### 5. Drive it
 
