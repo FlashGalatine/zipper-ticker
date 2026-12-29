@@ -606,7 +606,7 @@ function clampCopiesDiffer(sidecarSrc, pageSrc) {
   for (const [what, p, s] of pairs) if (!(p > 0) || p !== s) out.push(`${what}: the page cuts at ${p}, the sidecar at ${s}`);
   // The logo is trimmed before it is cut on both sides: the page trims the box's value, and
   // setCaps hands the logo to checkLogo, which trims, then cuts.
-  if (!pageSrc.includes("const caps = { text: $('capstext').value, logo: $('capslogo').value.trim() };")) out.push('the page does not trim the logo before it cuts it');
+  if (!pageSrc.includes("caps.logo = $('capslogo').value.trim();")) out.push('the page does not trim the logo before it cuts it');
   if (!caseOf('setCaps').includes('const logo = checkLogo(o.logo);')) out.push('setCaps does not read the logo through checkLogo');
   return out;
 }
@@ -3882,6 +3882,7 @@ async function testSidecar() {
   // This sidecar is stopped here, so only the milestone sidecar of section 7 can
   // answer there.
   await sc.stop();
+  await testDockPatches(client);
   await testConfigRanges(client);
   await testStubAtTheRead(client);
   await testPollLoop(client);
@@ -4174,6 +4175,81 @@ async function testCommandRanges(since, mark, cmd) {
 }
 
 // ── 6d. Every range: the config path, read back from the saved config.json ───
+
+// ZIP-26. The browser suite checks the exact packets. Replay those patches against a
+// separate sidecar here, including a refused write and a restart from the actual file.
+async function testDockPatches(client) {
+  const path = join(TMP_DIR, 'dock-patches.json');
+  const opts = { ZIPPER_CONFIG: path, ZIPPER_GUARD_PORT: String(GUARD_PORT) };
+  const logo = '/zipper-overlay/logo.png';
+  const initial = { tournamentUrl: null, autoStart: false, pollIntervalMs: 65500, maxItems: 42, topN: 8,
+    caps: { text: 'Saved', logo }, message: { text: 'Saved line', enabled: false } };
+  await writeFile(path, JSON.stringify(initial));
+  const mark = () => client.events.length;
+  let at = mark();
+  const sc = startSidecar('dock patch sidecar', opts);
+  const since = sinceOn(client, sc);
+  const send = async (command, fields, matches) => {
+    const start = mark();
+    client.ws.send(JSON.stringify({ request: 'DoAction', id: 'dock-' + start, action: { name: 'Ticker Command' },
+      args: { command, value: command === 'status' ? fields : JSON.stringify(fields) } }));
+    const event = await since(start, (d) => isStatus(d) && matches(parseStatus(d)));
+    return event && parseStatus(event);
+  };
+  try {
+    const up = await since(at, isStatus);
+    check('ZIP-26: disposable sidecar loaded original settings', !!up && parseStatus(up).intervalMs === 65500);
+    const first = 'dock:' + 'a'.repeat(32);
+    const second = 'dock:' + 'b'.repeat(32);
+    await send('status', first, () => true);
+    await send('status', second, () => true);
+    const probes = await send('status', first + ' unwanted', () => true);
+    check('ZIP-26: status carries only well-formed connection probes from both docks',
+      JSON.stringify(probes?.dockProbes) === JSON.stringify([first, second]));
+    const limit = await send('setOptions', { maxItems: 17 }, (s) => s.maxItems === 17);
+    const top = await send('setOptions', { topN: 4 }, (s) => s.topN === 4);
+    check('ZIP-26: ordinary updates still acknowledge both connection probes',
+      JSON.stringify(top?.dockProbes) === JSON.stringify([first, second]));
+    const cap = await send('setCaps', { text: 'Draft' }, (s) => s.caps?.text === 'Draft');
+    const msg = await send('setMessage', { enabled: true }, (s) => s.message?.enabled);
+    const saved = await savedConfig(path, (c) => c.message?.enabled);
+    check('ZIP-26: Top N, caption and toggle preserve 65,500 ms, the other writer’s limit, logo and line on disk',
+      !!limit && !!top && !!cap && !!msg && saved?.pollIntervalMs === 65500 && saved.maxItems === 17 && saved.topN === 4
+        && saved.caps?.text === 'Draft' && saved.caps.logo === logo && saved.message?.enabled === true && saved.message.text === 'Saved line',
+      JSON.stringify(saved));
+    const bad = await send('setCaps', { logo: 'file:///refused.png' }, (s) => !!s.commandNotice);
+    const fixed = await send('setCaps', { logo: '/fixed.png' }, (s) => s.caps?.logo === '/fixed.png');
+    check('ZIP-26: a refused logo keeps the last good logo, a correction leaves the caption intact',
+      bad?.caps?.logo === logo && fixed?.caps?.text === 'Draft' && !fixed.commandNotice);
+    await send('setCaps', { text: '' }, (s) => s.caps?.text === '');
+    await send('setMessage', { text: '' }, (s) => s.message?.text === '');
+    const cleared = await savedConfig(path, (c) => c.message?.text === '' && c.caps?.text === '');
+    check('ZIP-26: explicit clears survive on disk without clearing the logo or disabling the message',
+      cleared?.caps?.text === '' && cleared.caps.logo === '/fixed.png' && cleared.message?.text === '' && cleared.message.enabled === true);
+    // An existing directory cannot be opened as the sidecar's temp file. Remove only
+    // this test's empty directory and retry without replaying any stale dock fields.
+    const tmp = path + '.tmp';
+    await mkdir(tmp);
+    let failed;
+    try {
+      failed = await send('setOptions', { topN: 2 }, (s) => /could not be saved/.test(s.configWarning));
+    } finally { await rm(tmp, { recursive: true }); }
+    const old = await readJsonFile(path);
+    const retry = await send('setOptions', {}, (s) => s.topN === 2 && !s.configWarning);
+    const next = await savedConfig(path, (c) => c.topN === 2);
+    check('ZIP-26: failed write can be retried without restating any settings',
+      failed?.saveRetry === true && failed.topN === 2 && old?.topN === 4 && retry?.saveRetry === false && next?.topN === 2);
+  } finally { await sc.stop(); }
+  at = mark();
+  const reloaded = startSidecar('dock patch reload', opts);
+  try {
+    const event = await sinceOn(client, reloaded)(at, isStatus);
+    const s = event && parseStatus(event);
+    check('ZIP-26: new process reloads all edits, clears and untouched fields from disk',
+      s?.intervalMs === 65500 && s.maxItems === 17 && s.topN === 2 && s.caps?.text === '' && s.caps.logo === '/fixed.png'
+        && s.message?.enabled === true && s.message.text === '' && !s.configWarning, JSON.stringify(s));
+  } finally { await reloaded.stop(); }
+}
 
 async function testConfigRanges(client) {
   console.log('\n[6d] every range on the config path (at and past both ends), read back from the saved config');
@@ -7920,7 +7996,7 @@ async function testConfigSafety() {
     const st2 = await s.after('setCapsText', '@AgainAfterHandEdit', (x) => x.caps?.text === '@AgainAfterHandEdit');
     await sleep(500);
     check('row 5.4: a milestone added to config.json by hand while the sidecar runs survives the next commands (the file keeps the hand edit, byte for byte), and the status carries the configWarning',
-      !!own && st?.configWarning === CONFIG_MSG.handEdit && st2?.configWarning === CONFIG_MSG.handEdit && readFileSync(b.cfg, 'utf-8') === handText,
+      !!own && st?.saveRetry === false && st2?.saveRetry === false && st.configWarning === CONFIG_MSG.handEdit && st2?.configWarning === CONFIG_MSG.handEdit && readFileSync(b.cfg, 'utf-8') === handText,
       JSON.stringify({ ownSave: !!own, configWarning: st?.configWarning, kept: readFileSync(b.cfg, 'utf-8') === handText }));
     await s.sc.stop();
     b.remove();
@@ -8518,7 +8594,7 @@ async function testConfigHeld({ box, startIn, logOf, client, goodCfg }) {
     const stopped = await s.after('setCapsText', '@AfterHandEdit', (x) => (x.configWarning || '').includes(CONFIG_MSG.handEdit), 4000);
     const tmpGone = await waitFor(() => !existsSync(b.tmp), 2000, 25);
     check('R3: once a save has written config.json whole again, a save that stops for a hand edit removes its temp file (config.json.tmp is kept only while config.json may be cut short), and the edit is kept',
-      !!stopped && !!tmpGone && readFileSync(b.cfg, 'utf-8') === handText, JSON.stringify({ stopped: !!stopped, tmp: existsSync(b.tmp), kept: readFileSync(b.cfg, 'utf-8') === handText }));
+      stopped?.saveRetry === false && !!tmpGone && readFileSync(b.cfg, 'utf-8') === handText, JSON.stringify({ stopped: !!stopped, tmp: existsSync(b.tmp), kept: readFileSync(b.cfg, 'utf-8') === handText }));
     await s.sc.stop();
     b.remove();
   }
@@ -9242,7 +9318,7 @@ function testDocsSweep() {
       refetch: row('setMaxItems').includes('fetched again too when that result was cut short (`cutShort`)') && row('setTopN').includes('single-field; for Stream Deck and chat')
         && row('setTopN').includes('when it is switched on while that result was cut short (`cutShort`)'),
       chat: same(chatCs, ['start', 'stop', 'pollNow', 'status', 'setTopN']) && same(ticks(chatSaid), chatCs),
-      oneRequest: protocol.includes('each control (button or checkbox) sends exactly **one**') && protocol.includes('Persistent message) carry them as one JSON value;')
+      oneRequest: protocol.includes('each control (button or checkbox) sends at most **one**') && protocol.includes('Persistent message) carry them as one JSON value;')
         && !protocol.includes('each control button sends exactly **one** command'),
       // setMaxItems' and setTopN's ranges as their cases clamp them (the gate of 2026-11-28).
       ranges: (() => {
@@ -9694,7 +9770,7 @@ function testDocsSweep() {
         && between(sidecar, 'function pushUpdate(payload) {', '\n}\n').includes('if (seq !== pushSeq) return; // a newer push has been made: its outcome counts, not this one\'s\n    pushSettled = true;')
         && caseBody('status').includes('payOwedPush();\n      pushStatus();')
         && protocol.includes(`it is pushed again ${retryS} s after that outcome, and on the next \`status\` command, which the control page sends every ${probeS} s; until a push is queued, that repeats (on each \`status\`, and ${retryS} s after each outcome that leaves it owed, unless the ${retryS} s from an earlier one are still running), and "Ticker Push not found" is still logged only once. A push is never sent again on top of one still on its way: a \`status\`, or the ${retryS} s, that comes while the newest push still waits for its outcome (up to ${sec(valueOf(sidecar, 'SEND_OUTCOME_MS'))} s) sends nothing, since that push carries the whole payload; if it too ends any way but queued, the push stays owed.`)
-        && protocol.includes('| `status` | — | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see')
+        && protocol.includes('| `status` | optional connection probe ID | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see')
         && !protocol.includes('that repeats (every 30 s, and on each `status`)'),
       platformsExact: !!platformList && same(ticks(platformList).sort(), PLATFORMS.map((p) => p.name).sort()),
       stubEnv: !!stubGate && protocol.includes(`With \`${stubGate[1]}=${stubGate[2]}\` a stub file may also name a hold file`),

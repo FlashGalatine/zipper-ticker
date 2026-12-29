@@ -45,7 +45,9 @@
   .row { display:flex; gap:8px; align-items:flex-end; }
   .row > div { flex:1 1 auto; }
   button { padding:7px 14px; border:1px solid var(--edge); border-radius:6px; background:#232a35; color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
-  button:hover { border-color: var(--acc); }
+  button:hover:not(:disabled) { border-color: var(--acc); }
+  button:disabled { cursor: default; opacity: .55; }
+  #settings-note { color: var(--acc); margin: 8px 0; font-size: 12px; }
   button.primary { background:var(--acc); color:#14171c; border-color:var(--acc); }
   button.danger { border-color: var(--bad); color: var(--bad); background:transparent; }
   .btns { display:flex; gap:8px; margin-top:10px; }
@@ -67,6 +69,8 @@
 <h1><span class="dot"></span>Zipper — Tournament Ticker</h1>
 <div class="sub">Ticker Command → sidecar · needs the sidecar running (<code>npm run sidecar</code>)</div>
 <div id="sb-note" class="warn" role="status"></div>
+<div id="settings-note" role="status">Waiting for current settings. You can type now. If this persists, check the sidecar version.</div>
+<div class="hint">Apply sends new edits first. Apply again with no new edits to retry marked fields. Press Esc in a field to discard its draft.</div>
 <div id="sidecar-note" class="warn">
   ⚠ <b>The Zipper sidecar isn't responding.</b> Streamer.bot is connected (announcements still work),
   but <b>Start / Poll / Stop / Options / end-cap / message</b> buttons do nothing until the sidecar is running.
@@ -98,7 +102,7 @@
   <div class="row">
     <div>
       <label for="interval">Poll interval (seconds, min 15)</label>
-      <input type="number" id="interval" min="15" max="3600" value="30">
+      <input type="number" id="interval" step="0.001" min="15" max="3600" value="30">
     </div>
     <div>
       <label for="maxitems">Max ticker items</label>
@@ -160,6 +164,7 @@
 <fieldset>
   <legend>Status</legend>
   <div class="status" id="status"><span class="dim">waiting for sidecar…</span></div>
+  <button id="btn-retry" hidden>Retry failed save</button>
   <div class="page-note" id="page-note" role="status"></div>
   <div class="preview" id="preview"><span class="dim">no ticker payload yet</span></div>
 </fieldset>
@@ -276,7 +281,7 @@
   function clearHeartbeat() { if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; } }
   function armHeartbeat() {
     clearHeartbeat();
-    heartbeatTimer = setTimeout(() => { heartbeatTimer = null; link.sidecarSilent = true; showBanner(); }, HEARTBEAT_MS);
+    heartbeatTimer = setTimeout(() => { heartbeatTimer = null; link.sidecarSilent = true; awaitSettings(); showBanner(); }, HEARTBEAT_MS);
   }
   function noteSidecarAlive() { link.sidecarSilent = false; clearHeartbeat(); }
 
@@ -346,11 +351,46 @@
     track(id, { action: 'Ticker Command', command: String(command), value: value == null ? '' : String(value), probe: false });
     return id;
   };
-  // The status probe: on every (re)connect, and every PROBE_MS while the page is open.
+  function newSendId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // A snapshot already queued when this socket opened cannot contain this
+  // connection's id. Keep the same id on periodic probes, even across a sidecar restart.
+  let dockProbe = '';
   const probe = () => {
-    const id = window.__ZIPPER_SEND_COMMAND ? window.__ZIPPER_SEND_COMMAND('status') : false;
-    if (id) track(id, { action: 'Ticker Command', command: 'status', value: '', probe: true });
+    const id = window.__ZIPPER_SEND_COMMAND ? window.__ZIPPER_SEND_COMMAND('status', dockProbe) : false;
+    if (id) track(id, { action: 'Ticker Command', command: 'status', value: dockProbe, probe: true });
   };
+
+  // ZIP-26: never take settings from placeholders or the previous connection.
+  // Leave the text boxes editable and the probe, poll, stop and announcement paths open.
+  const setters = ['btn-seturl', 'autosched', 'btn-opts', 'btn-caps', 'btn-msg', 'msgon'];
+  function awaitSettings() {
+    // A missed heartbeat can lose an instant toggle even if the socket stayed
+    // open. Let the next live snapshot supply both switches. Keep typed drafts.
+    revertBoxesOf(new Set(boxRequest.values()));
+    for (const id of setters) $(id).disabled = true;
+    $('settings-note').hidden = false;
+    $('btn-retry').hidden = true;
+  }
+  function validSettings(s) {
+    const inside = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+    return s?.type === 'ticker:status' && typeof s.polling === 'boolean'
+      // Older snapshots omit some diagnostics. Check their types before rendering
+      // anything or letting a malformed notice unlock the form.
+      && (s.seq === undefined || (Number.isSafeInteger(s.seq) && s.seq > 0))
+      && (s.saveRetry === undefined || typeof s.saveRetry === 'boolean')
+      && [s.platform, s.lastError, s.commandNotice, s.actionNotice, s.configWarning, s.pollNotice, s.se?.lastError]
+        .every((v) => v == null || typeof v === 'string')
+      && [s.lastPollAt, s.auto?.waitingUntil, s.auto?.startAt]
+        .every((v) => v == null || typeof v === 'string' || Number.isFinite(v))
+      && (s.url === null || typeof s.url === 'string')
+      && inside(s.intervalMs, 15000, 3600000) && inside(s.maxItems, 1, 100) && inside(s.topN, 0, 100)
+      && typeof s.caps?.text === 'string' && typeof s.caps.logo === 'string'
+      && typeof s.message?.text === 'string' && typeof s.message.enabled === 'boolean'
+      && typeof s.auto?.enabled === 'boolean';
+  }
 
   // ── Edits kept (ZIP-03) ────────────────────────────────────────────────────────
   // A field is dirty from its first input until a status carries the value its own Apply
@@ -368,7 +408,7 @@
   const setBox = (id, v) => { if ($(id).type === 'checkbox') $(id).checked = !!v; else $(id).value = v; };
   for (const id of FIELDS) live[id] = boxValue(id);
 
-  function markDirty(id) { if (!dirty.has(id)) dirty.set(id, null); $(id).classList.add('dirty'); }
+  function markDirty(id) { dirty.set(id, null); $(id).classList.add('dirty'); }
   function markClean(id) { dirty.delete(id); boxRequest.delete(id); $(id).classList.remove('dirty'); }
   // A dirty field was sent: what its box held, and what a status will carry once the
   // sidecar has it.
@@ -383,6 +423,7 @@
   // went out on, kept until the box is settled or put back:
   const boxRequest = new Map(); // 'autosched' or 'msgon' → request id
   function revertBoxesOf(ids) { for (const [id, req] of [...boxRequest]) if (ids.has(req)) revert(id); }
+  awaitSettings();
   // A value from a status (raw: as the status carries it). A clean field takes it; a dirty
   // one only when it is what the field's own last send will be stored as, and the box
   // still holds what was sent.
@@ -422,6 +463,7 @@
   }
 
   $('btn-seturl').onclick = () => {
+    if (!dirty.has('url')) return;
     const url = $('url').value.trim();
     if (send('setUrl', url)) noteSent('url', normalizeInput(url));
   };
@@ -440,39 +482,54 @@
   // Streamer.bot action in a burst makes SB bleed their arguments together (the
   // second command's value lands on the first), which silently blanked the caps
   // text. Batched values ride as JSON; the sidecar unpacks them.
+  // A coalesced status can skip our change and report another writer's.
+  // Keep unconfirmed edits marked, but retry them only on a separate Apply.
+  function fieldsToSend(...ids) {
+    const fresh = ids.filter((id) => dirty.get(id) === null);
+    return new Set(fresh.length ? fresh : ids.filter((id) => dirty.has(id)));
+  }
   $('btn-opts').onclick = () => {
-    const text = JSON.stringify({
-      intervalMs: Math.round(Number($('interval').value) * 1000) || 30000,
-      maxItems: Number($('maxitems').value) || 20,
-      topN: Number($('topn').value) || 0,
-    });
+    const fields = fieldsToSend('interval', 'maxitems', 'topn');
+    const patch = {};
+    if (fields.has('interval')) patch.intervalMs = Math.round(Number($('interval').value) * 1000) || 30000;
+    if (fields.has('maxitems')) patch.maxItems = Number($('maxitems').value) || 20;
+    if (fields.has('topn')) patch.topN = Number($('topn').value) || 0;
+    if (!Object.keys(patch).length) return;
+    const text = JSON.stringify(patch);
     if (!send('setOptions', text)) return;
     const o = JSON.parse(text); // as the sidecar reads it
-    noteSent('interval', clampInt(o.intervalMs, 15000, 3600000, liveRaw.interval));
-    noteSent('maxitems', clampInt(o.maxItems, 1, 100, liveRaw.maxitems));
-    noteSent('topn', clampInt(o.topN, 0, 100, liveRaw.topn));
+    if ('intervalMs' in o) noteSent('interval', clampInt(o.intervalMs, 15000, 3600000, liveRaw.interval));
+    if ('maxItems' in o) noteSent('maxitems', clampInt(o.maxItems, 1, 100, liveRaw.maxitems));
+    if ('topN' in o) noteSent('topn', clampInt(o.topN, 0, 100, liveRaw.topn));
   };
   $('btn-caps').onclick = () => {
-    const caps = { text: $('capstext').value, logo: $('capslogo').value.trim() };
-    if (!send('setCaps', JSON.stringify(caps))) return;
-    noteSent('capstext', caps.text.slice(0, 120));
-    noteSent('capslogo', caps.logo.slice(0, 500));
+    const fields = fieldsToSend('capstext', 'capslogo');
+    const caps = {};
+    if (fields.has('capstext')) caps.text = $('capstext').value;
+    if (fields.has('capslogo')) caps.logo = $('capslogo').value.trim();
+    if (!Object.keys(caps).length || !send('setCaps', JSON.stringify(caps))) return;
+    if ('text' in caps) noteSent('capstext', caps.text.slice(0, 120));
+    if ('logo' in caps) noteSent('capslogo', caps.logo.slice(0, 500));
   };
-  // Text and toggle ride one batched command, so flipping the checkbox can apply
-  // the text sitting in the box without a second (arg-bleeding) DoAction. The
-  // checkbox counts as the message's Apply, and Apply sends the checkbox. Gives whether it
-  // was sent.
-  const sendMessage = () => {
-    const m = { text: $('msgtext').value, enabled: $('msgon').checked };
+  const sendMessage = (toggle) => {
+    const m = {};
+    if (toggle ? dirty.get('msgtext') === null : dirty.has('msgtext')) m.text = $('msgtext').value;
+    if (toggle) m.enabled = $('msgon').checked;
+    if (!Object.keys(m).length) return false;
     const id = send('setMessage', JSON.stringify(m));
     if (!id) return false;
-    noteSent('msgtext', m.text.slice(0, 1000));
-    noteSent('msgon', m.enabled);
-    if (dirty.has('msgon')) boxRequest.set('msgon', id);
+    if ('text' in m) noteSent('msgtext', m.text.slice(0, 1000));
+    if (toggle) {
+      noteSent('msgon', m.enabled);
+      boxRequest.set('msgon', id);
+    }
     return true;
   };
-  $('btn-msg').onclick = () => { sendMessage(); };
-  $('msgon').onchange = () => { markDirty('msgon'); if (!sendMessage()) revert('msgon'); };
+  $('btn-msg').onclick = () => { sendMessage(false); };
+  $('msgon').onchange = () => { markDirty('msgon'); if (!sendMessage(true)) revert('msgon'); };
+  // The sidecar already has the changes in memory. Retry that save without
+  // sending the contents of any box (including newer, unsubmitted drafts).
+  $('btn-retry').onclick = () => { if (!$('btn-retry').hidden) send('setOptions', '{}'); };
   // The Announce box clears only when its announcement comes back (the echo), so one
   // typed while Streamer.bot is offline, or that its action never runs, is kept. A click
   // while the same text is still on its way sends nothing: it would show it twice.
@@ -506,13 +563,13 @@
     clearHeartbeat();
     for (const id of [...awaitingEcho.keys()]) endEchoWait(id);
     link.connected = !!d.connected;
+    dockProbe = link.connected ? 'dock:' + newSendId() : '';
+    awaitSettings();
     if (d.reason === 'sbport-refused') link.portRefused = true;
     if (!link.connected) {
       const notSent = (d.notSentIds || []).filter((id) => !probeIds.has(id)).length;
       const onItsWay = !!(d.inFlight && !probeIds.has(d.inFlight.id));
       if (notSent || onItsWay) clickNote = droppedNote(notSent, onItsWay);
-      // A checkbox click the close dropped, waiting or on its way, goes back (finding 15).
-      revertBoxesOf(new Set([...(d.notSentIds || []), d.inFlight ? d.inFlight.id : null]));
     }
     showBanner();
     showNotes();
@@ -569,9 +626,8 @@
   // its pollNotice a fact about the last good poll (start.gg's page limit), shown as a notice, not an error.
   window.addEventListener('ticker:command', (e) => {
     const d = e.detail || {};
-    // Ticker Command ran: it is there and it works.
-    link.noAnswer.delete('Ticker Command');
     if (d.command !== '__status') {
+      link.noAnswer.delete('Ticker Command');
       const hit = echoOf((x) => x.action === 'Ticker Command' && x.command === d.command && x.value === d.value);
       // Only the echo of a command this page sent ends an earlier ticker:error (the owner's
       // ruling on Sprint 12 review finding 13). The sidecar's status does not: it follows
@@ -581,20 +637,30 @@
       showBanner();
       return;
     }
+    if (!link.connected || typeof d.value !== 'string') return;
+    let s; try { s = JSON.parse(d.value); } catch { return; }
+    if (!validSettings(s)) return;
+    if (!dockProbe || !Array.isArray(s.dockProbes) || !s.dockProbes.includes(dockProbe)) {
+      // A previous connection's status, a sidecar restart, or an older install.
+      // Only a status that has seen this dock's probe can supply settings.
+      awaitSettings();
+      return;
+    }
+    link.noAnswer.delete('Ticker Command');
     noteSidecarAlive();
     showBanner();
-    let s; try { s = JSON.parse(d.value); } catch { return; }
-    takeLive('url', s.url || '');
-    const intervalMs = s.intervalMs || 30000;
-    takeLive('interval', Math.round(intervalMs / 1000), intervalMs);
-    takeLive('maxitems', s.maxItems || 20);
-    takeLive('topn', s.topN ?? 0);
-    if (s.caps) { takeLive('capstext', s.caps.text || ''); takeLive('capslogo', s.caps.logo || ''); }
-    if (s.message) {
-      takeLive('msgtext', s.message.text || '');
-      takeLive('msgon', !!s.message.enabled);
-    }
-    if (s.auto) takeLive('autosched', !!s.auto.enabled);
+    takeLive('url', s.url ?? '');
+    takeLive('interval', s.intervalMs / 1000, s.intervalMs);
+    takeLive('maxitems', s.maxItems);
+    takeLive('topn', s.topN);
+    takeLive('capstext', s.caps.text);
+    takeLive('capslogo', s.caps.logo);
+    takeLive('msgtext', s.message.text);
+    takeLive('msgon', s.message.enabled);
+    takeLive('autosched', s.auto.enabled);
+    for (const id of setters) $(id).disabled = false;
+    $('settings-note').hidden = true;
+    $('btn-retry').hidden = s.saveRetry !== true;
     // Auto-scheduling shows as a third polling state: WAITING while sleeping
     // for the start time, and an explanation when it stopped itself.
     const waiting = s.polling && s.auto?.waitingUntil;

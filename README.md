@@ -41,11 +41,10 @@ bracket site ──poll── zipper-sidecar.mjs ──DoAction──▶ Streame
                              └──────────── ticker:command (control page) ◀───────────┘
 ```
 
-> **Before applying settings**, wait for the control page to show a fresh
-> sidecar status, including after a reconnect. Applying one field too early
-> can overwrite other saved values. See the [remediation plan](docs/REMEDIATION-PLAN.md)
-> for the December review, including the NFC StreamKit ticker and both
-> Streamer.bot installations.
+> **Dock settings load on every connection.** You can type while waiting.
+> Apply once the controls are available. The dock sends just your edits.
+> Older installations still need the [December fixes](docs/REMEDIATION-PLAN.md),
+> including the separate update to the NFC StreamKit ticker.
 
 ## Setup
 
@@ -176,6 +175,14 @@ the launcher above or the Streamer.bot action. Check the latest startup in
 `config.log` for a guard port error or a second instance and wait for fresh
 status on the control page. No C# paste is needed for this dependency
 update. Use `npm ci` with dev dependencies for the verification suites.
+
+**Upgrading from 1.0.51 for ZIP-26.** Stop the sidecar, keep `config.json`
+and the stored payload, and update `zipper-sidecar.mjs` and
+`zipper-shared/control.html` together with the release manifests. Restart
+one sidecar and reload every control dock. A dock left open on an older page
+can still send whole groups. A new dock connected to an older sidecar waits
+for settings because it cannot verify their freshness. No C# paste or overlay
+change is needed.
 
 **The sidecar must be running** — it's what turns control-page clicks into
 polls and pushes. If it isn't up, the control page shows a red banner, and the
@@ -313,8 +320,21 @@ Open the control page — in a browser or as an OBS custom dock:
 http://127.0.0.1:7474/zipper-shared/control.html
 ```
 
-A box you type in keeps what you typed, and is marked, until the sidecar
-reports the value you applied; press Esc in it to put back the current value.
+Set, Apply and the settings checkboxes wait for current sidecar settings on
+each connection. You can still type, stop polling or send an announcement.
+After reconnecting, check the other fields and apply your drafts yourself.
+Only edited fields are sent. To clear a caption, logo or message, erase its
+contents and apply. A box stays marked until a status reports the value
+you applied. Press Esc in it to restore the latest value. Apply sends
+new edits first. With no new edits, Apply retries the marked fields in
+that group. Toggling a message includes newly typed text once. Applying
+the text alone never changes the switch. If the sidecar stops responding,
+both switches take their values from the next confirmed snapshot.
+
+A status shows the settings in memory. If a disk write fails, resolve the
+file problem and click **Retry failed save**. It saves the sidecar's current
+settings, leaving unsubmitted edits alone. If a hand edit or load problem
+stopped saving, follow the warning and restart the sidecar instead.
 
 Paste the tournament URL (e.g. `https://challonge.com/blko42` or
 `https://www.start.gg/tournament/…/event/…`), **Set**, **Start polling**. A

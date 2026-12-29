@@ -2,7 +2,7 @@
 
 Reviewed 28 December 2026 against [main at fd810a0](https://github.com/FlashGalatine/zipper-ticker/commit/fd810a0c4e2fcb6331ea31117ad7a0753b1025b4). Its files match [v1.0.36](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.36). This plan records the review and proposes Sprints 13–19. It changes no installed software.
 
-**Start with the WebSocket dependency and the NFC StreamKit ticker.** The dependency update is small and can ship independently. The ticker used in OBS can replace a current score with an older one. Updating Zipper alone leaves that page unchanged. Before the next show, wait for fresh sidecar status before applying settings and verify the score on the actual browser source. Use the [current actions](../actions) when setting up a profile.
+**Progress on 29 December.** The WebSocket update, NFC ticker port and dock settings fix are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The running installations still need a separate handoff. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
 
 ## What shipped since November
 
@@ -45,7 +45,7 @@ The installed page also rebuilt an unchanged crawl and accepted an older replay 
 
 ### ZIP-26 · Apply can replace settings the operator never edited
 
-[The dock](../zipper-shared/control.html) sends complete groups from its input boxes. The dock can send before a current `__status` supplies the saved values. The [sidecar](../zipper-sidecar.mjs) stores those values.
+[The dock](../zipper-shared/control.html) at the audit revision sent complete groups from its input boxes. It could send before a current `__status` supplies the saved values. The [sidecar](../zipper-sidecar.mjs) stores those values.
 
 Withhold the first status, perform each edit, then repeat after loading the same settings. Replaying the captured requests into a real sidecar using a disposable config produced these results.
 
@@ -112,18 +112,18 @@ ZIP-30 now pins `ws` 8.23.4 in the [lockfile](../package-lock.json) within the e
 
 ### Sprint 14 · Bring the NFC StreamKit ticker up to date
 
-Address ZIP-25 and ZIP-31. Finish November rows 7.3 and 9.7. Start from current StreamKit. Bring forward the reviewed ticker changes selectively, including the shared client, renderer, styles, license, tests and setup notes. The November branch predates other widget changes. Resolve the setup guide conflicts and regenerate from source with the local fonts and badge present. Generate twice and require a clean second pass. Keep current Frames and Tally pages and their shared dependencies working.
+The NFC StreamKit PR #6 addresses ZIP-25 and ZIP-31, including November rows 7.3 and 9.7. The operator approved the candidate in an off-program OBS projector. The temporary scene and its input were removed and the original ten placements verified. Keep deployment separate from the visual review.
 
 - Sync all four bundled C# sources to the reviewed Zipper version and pin their provenance in the kit tests. Keep a portable launcher template. Document the local folder edit, references, queue, permission and trigger checks. Test a clean setup and ensure the instructions cannot downgrade a current profile.
 - Repeat both score sequences, reconnect, equal or absent stamps, the five-second boundary, event clear and a pending stale replay. Compare a known forfeit and a completed match without a winner. Keep message mode, cap fallback, default lines and dimming, logo retry and the long announcement marquee. Check that a distinct alert follows a duplicate and that the same alert can play again later.
-- Run the ticker, linescore, scorebug and affected shared-page checks. Verify the actual generated local file at 1920×48. Compare the stock and kit crawls off program with near and distant wraps, an announcement during a change, a cap-only edit, reload and a long cap at 640 px. Check motion and font loading. Keep the current 20-second fade threshold pending visual review.
+- Run the ticker, linescore, scorebug and affected shared-page checks. Verify the actual generated local file at 1920×48. Compare the stock and kit crawls off program with near and distant wraps, an announcement during a change, a cap-only edit, reload and a long cap at 640 px. Check motion and font loading. Keep the approved 20-second fade threshold.
 - Preserve the existing source path, placement and visibility. Keep the last working kit available. Restore its complete matched set and refresh the source if scores, layout or other widgets regress.
 
 ### Sprint 15 · Protect unsaved and unloaded settings
 
-Address ZIP-26. Treat each connection as awaiting a valid fresh status. Preserve edits made while waiting and prevent writes from filling in unknown values. The sidecar already accepts partial groups. Send only intentionally changed fields in one action per click, preserving full precision in untouched fields and explicit clears. Keep Escape, rejected-logo feedback, message toggle behavior and the single-send rule.
+The ZIP-26 fix waits for a complete settings snapshot that acknowledges the current connection’s probe. Setters send only edits, including intentional clears. A message toggle includes newly edited text once. A separate Apply can retry unconfirmed settings without replaying them alongside fresh edits. The sidecar exposes a retry for failed writes without replaying the dock's settings. See [Drive it](../README.md#5-drive-it).
 
-Test delayed, missing and malformed status, edits during reconnect, changes from another dock, a fractional interval, a refused save and reload from disk. Compare the actual saved fields, including the unchanged siblings. Keep status, stop and recovery available while settings load.
+The browser regression covers cold and malformed status, delayed replies after reconnect, loss of the sidecar alone, coalesced updates from two writers, Escape, rejected logos, toggle behavior and exact fractional seconds. A separate process test reads back a temporary file after partial updates, explicit clears, rejection, a failed write, retry and restart. Reload every dock when installing the change.
 
 ### Sprint 16 · Match announcement replies to their sends
 

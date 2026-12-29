@@ -157,7 +157,7 @@ reserved command `__status` with the status JSON as `value`:
 
 ```json
 { "type": "ticker:command", "command": "__status",
-  "value": "{\"type\":\"ticker:status\",\"seq\":42,\"polling\":true,\"url\":\"…\",\"platform\":\"challonge\",\"lastPollAt\":\"…\",\"nextPollAt\":\"…\",\"lastError\":\"\",\"commandNotice\":\"\",\"actionNotice\":\"\",\"configWarning\":\"\",\"pollNotice\":\"\",\"intervalMs\":30000,\"maxItems\":20,\"topN\":0,\"caps\":{…},\"message\":{\"enabled\":false,\"text\":\"\"},\"auto\":{…},\"se\":{…}}" }
+  "value": "{\"type\":\"ticker:status\",\"seq\":42,\"dockProbes\":[],\"polling\":true,\"url\":\"…\",\"platform\":\"challonge\",\"lastPollAt\":\"…\",\"nextPollAt\":\"…\",\"lastError\":\"\",\"commandNotice\":\"\",\"actionNotice\":\"\",\"configWarning\":\"\",\"saveRetry\":false,\"pollNotice\":\"\",\"intervalMs\":30000,\"maxItems\":20,\"topN\":0,\"caps\":{…},\"message\":{\"enabled\":false,\"text\":\"\"},\"auto\":{…},\"se\":{…}}" }
 ```
 
 The sidecar ignores every `__status`, in any casing: its own echo, and one from
@@ -171,8 +171,26 @@ its own: its `se` fields go out with the next status. One still waiting to go
 out is replaced by the newer one (see
 [The sidecar's sends](#the-sidecars-sends)), so a burst of commands can bring
 fewer statuses than commands; each status says what is true when it goes out.
-`seq` counts the sidecar's statuses; it is how the sidecar knows the broadcast
-of each one, and the control page ignores it.
+`seq` counts the sidecar's statuses and identifies each broadcast to its send
+queue. The dock checks that a supplied sequence is a positive integer. The
+sequence restarts with the process, so it cannot prove a status is fresh.
+
+- `dockProbes` — the 32 most recent distinct probe IDs seen by this sidecar,
+  starting empty at launch. The dock generates a new public ID on each socket
+  connection (`dock:` and 32 lowercase hexadecimal digits). It sends the same
+  ID on each periodic status request. Keeping multiple IDs lets coalesced
+  statuses answer multiple docks. The IDs never go to disk. They correlate
+  updates and do not authenticate a sender.
+
+On each connection the dock waits for a new `ticker:status` containing its ID,
+a Boolean
+polling flag, a string or null URL, all three integer options in range,
+both cap strings, the message text and both Boolean switches. Missing or
+malformed settings leave drafts and the last display alone. A closed socket
+or a missed sidecar heartbeat disables settings and drops unconfirmed
+checkbox changes. The next qualifying snapshot supplies both switches and
+unedited values. Status probes, polling controls and announcements stay
+available while settings load. An older sidecar cannot arm the new dock.
 
 - `polling` — whether polling is on. `start` and `pollNow` turn it on (with a
   URL set; with none they are refused); `stop`, a `setUrl` with an empty value
@@ -320,6 +338,11 @@ of each one, and the control page ignores it.
 
   Only a restart clears the others. A good poll and a `setUrl` never clear it.
   The control page shows it in its status line.
+- `saveRetry` — true after a failed disk write while saving is still
+  allowed. Retry sends `setOptions` with `{}` to save the sidecar's current
+  state without replaying any dock fields or rescheduling a poll. The flag
+  clears on success. There is no retry for a failed load or a detected hand
+  edit. Older sidecars omit this flag and retry writes on the next change.
 - `pollNotice` — a fact about the last good poll that is not an error, in fixed
   words; `""` when there is none. Today only start.gg gives one: `start.gg: this
   event has more than 500 sets; only the 500 most recent were read`, when a poll
@@ -362,9 +385,9 @@ the bus once, in that command. Streamer.bot's own log keeps it too: `Ticker
 Command` logs each command it relays, except a `status` or `__status` that
 does not come from chat, with its value as it was sent. A caps text cut at 120 characters, a logo cut
 at 500, or a message cut at 1000, can keep the first 1 to 7 characters of a
-key the cut fell inside. The control page fills its boxes from the status, so they show
-the label, and applying them again (the message's checkbox too) saves the
-label in place of the key. A box the streamer has typed in is the exception: it
+key the cut fell inside. A clean box shows the label. Editing its sibling or
+toggling a saved message leaves that text alone. Explicitly editing the
+label and applying it replaces the original. A box the operator typed in
 keeps what was typed until a status carries the value its own Apply or Set sent,
 so a box holding a key stays as typed, and marked, until Esc or a reload.
 
@@ -619,9 +642,9 @@ re-pasted. Commands:
 | `stop`        | —                              | stop polling: the next poll (and a `pollNow` or `start` held for after a poll under way) and any auto start/stop wait are cancelled; a poll already under way is not stopped: it runs to its end, and its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`). Saved, so a restart does not poll (unless saving has stopped: see `configWarning`) |
 | `pollNow`     | —                              | a fresh poll as soon as the 15 s gap after the last poll and any Retry-After allow (starts polling if stopped); the status answers at once, with `nextPollAt` (`null` while a poll is under way: the new poll then runs after it) |
 | `setInterval` | milliseconds, 15000–3600000 (rounded; a value outside that range is clamped to the nearer end, an empty value sets 15000, and text that is not a number, such as `abc`, keeps the interval) | poll cadence (single-field; for Stream Deck; `setOptions` is the batched form). It is saved, and while polling the next regular poll is re-timed from the end of the last one with the new interval, under the same rules as any regular poll: after an error the wait is still the backoff (doubled per failure in a row), now counted in the new interval, so a lower interval also shortens a backoff under way; the 15 s gap and a Retry-After are never cut short. A poll a command asked for (`pollNow`, `start`, `setUrl`, or an option change that needs a fetch) or one under way stands; the new interval applies after it |
-| `setCaps`     | JSON `{text,logo}`             | **batched** — sets both end caps in one command (the control page uses this), pushed at once, polling or not (just after a restart with a URL set, after one fetch). The text is cut to 120 characters and the logo is trimmed and cut to 500 before it is checked, as in `setCapsText` / `setCapsLogo`. A logo `setCapsLogo` would refuse is refused here too: the old logo stays, the text still applies, and `commandNotice` says why |
-| `setOptions`  | JSON `{intervalMs,maxItems,topN}` | **batched** — sets all three options in one command. A changed `maxItems` or `topN` rebuilds the payload from the last result and pushes it at once, as `setMaxItems` and `setTopN` do (see [What the sidecar pushes](#what-the-sidecar-pushes)); a new interval only re-times the next poll, as `setInterval` does (the 15 s gap and a Retry-After are never cut short) |
-| `setMessage`  | JSON `{text,enabled}`          | **batched** — persistent message text + on/off in one command (the control page uses this). `enabled` may be a JSON Boolean; any other value is read as `setMessageEnabled` reads its value (an `enabled` left out keeps the current setting) |
+| `setCaps`     | JSON `{text,logo}`             | **batched** — updates either or both end caps in one command, pushed at once, polling or not (just after a restart with a URL set, after one fetch). The text is cut to 120 characters and the logo is trimmed and cut to 500 before it is checked, as in `setCapsText` / `setCapsLogo`. A logo `setCapsLogo` would refuse is refused here too: the old logo stays, the text still applies, and `commandNotice` says why |
+| `setOptions`  | JSON `{intervalMs,maxItems,topN}` | **batched** — updates any subset of the three options in one command. A changed `maxItems` or `topN` rebuilds the payload from the last result and pushes it at once, as `setMaxItems` and `setTopN` do (see [What the sidecar pushes](#what-the-sidecar-pushes)); a new interval only re-times the next poll, as `setInterval` does (the 15 s gap and a Retry-After are never cut short) |
+| `setMessage`  | JSON `{text,enabled}`          | **batched** — persistent message text, on/off or both in one command. `enabled` may be a JSON Boolean; any other value is read as `setMessageEnabled` reads its value (an `enabled` left out keeps the current setting) |
 | `setMessageText` | string, cut to its first 1000 characters (`\n`-separated lines; blank lines are dropped, up to 20 show) | message text (single-field; for Stream Deck) |
 | `setMessageEnabled` | `on`, `true`, `1` or `yes` (in any letter case, with spaces around them ignored) turns it on; anything else (`off`, `false`, `0`, an empty value, a typo) turns it off, with no `commandNotice` | show the message instead of results (single-field; for Stream Deck) |
 | `setCapsText` | string, cut to its first 120 characters | right-cap static text (single-field; for Stream Deck) |
@@ -629,13 +652,20 @@ re-pasted. Commands:
 | `setMaxItems` | 1–100                          | ticker item cap (single-field; for Stream Deck); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when that result was cut short (`cutShort`) and the new cap is higher than the one it was fetched with (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setTopN`     | 0–100 (0 = off)                | only show matches involving the top-N placed participants (single-field; for Stream Deck and chat; needs platform standings — start.gg always; Challonge via `final_rank` on the keyed API for your own tournaments, or derived from elimination order on finished brackets when scraping; also trims the standings crawl to N); a change is rebuilt from the last result and pushed at once (after a fetch, when nothing is kept yet or the URL changed since; with no URL set it is only saved), and fetched again too when it is switched on while that result was cut short (`cutShort`) and fetched with `topN` 0, or raised above the standings that result asked for (start.gg's `standingsAsked`, see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 | `setAutoSchedule` | `on` or `off`, read as for `setMessageEnabled` (default on) | auto start/stop: a poll that returns `completed` pushes the final payload then **stops polling**; one that returns `upcoming` **waits for the platform's start time**, checking again at least every 15 min (or every poll interval, if that is longer) so a bracket that starts early is picked up (every 5 min without a start time, or with one already past, or every poll interval if that is longer), and resumes normal polling when the event goes live. `start`/`pollNow` get a poll even during that sleep or after that stop, but it still waits for the 15 s gap after the last poll and for a site's Retry-After (see [When the sidecar polls](#when-the-sidecar-polls)). |
-| `status`      | —                              | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
+| `status`      | optional connection probe ID   | request a status re-broadcast; a push still owed is pushed first, unless the newest push still waits for its outcome (see [What the sidecar pushes](#what-the-sidecar-pushes)) |
 
 Whether polling is on is saved in `config.json` (`autoStart`) by `start`,
 `stop`, a `pollNow` that starts polling, an auto-stop on a completed event, and
 a `setUrl` that clears the URL. A sidecar that starts with it on and a URL set
 polls at once. Nothing is saved while `config.json` does not load or after it
 was edited by hand while the sidecar ran.
+
+The dock sends only edited fields. Omitted fields retain the sidecar's values.
+An empty text or logo string explicitly clears that field. Untouched seconds
+retain their exact milliseconds. The message checkbox sends its new state plus
+newly edited text, while applying just the text leaves the switch alone.
+Apply sends new edits first. With no new edits it retries any unconfirmed
+fields in that group. A clean Apply or Set sends nothing.
 
 > **Why the batched `setCaps` / `setOptions` exist.** Streamer.bot can mix up
 > the arguments of two runs of the same action when the runs overlap: two
@@ -648,7 +678,7 @@ was edited by hand while the sidecar ran.
 > Putting `Ticker Command`, `Ticker Push` and `Ticker Announce` in one
 > **blocking** action queue removes this for every sender (0 of 25 tries), and
 > the README's setup asks for it. The batching stays as a second guard for an
-> install without that queue: each control (button or checkbox) sends exactly **one**
+> install without that queue: each control (button or checkbox) sends at most **one**
 > request, and the ones that set several fields at once (Options, End caps,
 > Persistent message) carry them as one JSON value; `panel-core` additionally
 > serializes outbound `DoAction`s (one in flight at a time). The connect-sync `Ticker Push` a page
