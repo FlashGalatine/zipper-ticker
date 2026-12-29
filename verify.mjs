@@ -7963,37 +7963,44 @@ async function testConfigSafety() {
         const again = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
         results.heldAgain = (!!again && logOf(b).includes('H2 filler line') && stuckLogged() === 1) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
       }
-      // The holder lets go: the next trim moves the log as usual (the spell is over)...
-      {
+      // Only a successful move ends a stuck spell. Removing the test switch
+      // alone does not clear the sidecar's once-per-spell warning.
+      const recover = async (tag, warnings) => {
         rmSync(stuckFile, { force: true });
-        const lines = fill('E');
-        await trigger('e');
-        const small = await waitFor(() => sizeOf(b.log) < 100000, 4000, 50);
+        const lines = fill(tag);
+        await trigger(tag.toLowerCase());
+        const small = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z < 100000; }, 4000, 50);
         let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
-        results.letGo = (!!small && old.includes(`${lines[lines.length - 1]}\n`) && logOf(b).includes('the log passed 1 MB') && stuckLogged() === 1)
+        return (!!small && old.includes(`${lines[lines.length - 1]}\n`) && logOf(b).includes('the log passed 1 MB') && stuckLogged() === warnings)
           || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged() });
-      }
-      // ...and a new spell logs its own line.
+      };
+      results.letGo = await recover('E', 1);
+      // A new spell logs its own line.
       {
         writeFileSync(stuckFile, 'held');
         fill('N');
         await trigger('n');
         const cut = await waitFor(() => { const z = sizeOf(b.log); return z > 0 && z <= LOG_TRIM_BYTES / 2 + 4096; }, 4000, 50);
         results.newSpell = (!!cut && stuckLogged() === 2) || JSON.stringify({ log: sizeOf(b.log), stuck: stuckLogged() });
-        rmSync(stuckFile, { force: true });
       }
-      // Windows: a real handle on config.old.log, opened by this process (Node opens a file
-      // with delete sharing, as tail -f's does), blocks the plain move; the log is moved or
-      // cut all the same.
+      // A real Windows reader may allow unlink but block the second rename
+      // until close. Start it after a confirmed recovery from the simulated
+      // failure so either a move or a new warning can be observed.
       if (process.platform === 'win32') {
+        results.beforeHandle = await recover('E2', 2);
         const fd = openSync(b.oldLog, 'r');
         try {
           const lines = fill('W');
           await trigger('w');
-          const done = await waitFor(() => sizeOf(b.log) < LOG_TRIM_BYTES / 2 + 4096, 4000, 50);
-          let old = ''; try { old = readFileSync(b.oldLog, 'utf-8'); } catch {}
-          results.realHandle = (!!done && (old.includes(`${lines[lines.length - 1]}\n`) || stuckLogged() === 3))
-            || JSON.stringify({ log: sizeOf(b.log), oldHasLast: old.includes(lines[lines.length - 1]), stuck: stuckLogged(), tries: notes().slice(-3) });
+          const last = `${lines[lines.length - 1]}\n`;
+          const done = await waitFor(() => {
+            const size = sizeOf(b.log);
+            if (size <= 0 || size >= LOG_TRIM_BYTES / 2 + 4096) return false;
+            if (stuckLogged() === 3) return logOf(b).includes(last);
+            return stuckLogged() === 2 && bytes(b.oldLog)?.includes(last);
+          }, 4000, 50);
+          results.realHandle = !!done
+            || JSON.stringify({ log: sizeOf(b.log), oldHasLast: bytes(b.oldLog)?.includes(last), stuck: stuckLogged(), tries: notes().slice(-3) });
         } finally {
           closeSync(fd);
         }
@@ -8003,8 +8010,8 @@ async function testConfigSafety() {
       await s.sc.stop();
       b.remove();
     }
-    check('finding 36 (Sprint 12 review): when config.old.log cannot be replaced, the sidecar removes it and moves the log again (tools/log-stuck-preload.cjs, "replace"); when that fails too ("held") it keeps the newest half of config.log in place, cut at a line, leaves config.old.log as it was, and logs "config.old.log could not be replaced" once per stuck spell (not again at the next trim; again in a new spell after a move went through)' + (process.platform === 'win32' ? '; and a real handle on config.old.log from another process does not leave config.log over 1 MB' : ''),
-      Object.values(results).length === (process.platform === 'win32' ? 6 : 5) && Object.values(results).every((v) => v === true), JSON.stringify(results));
+    check('finding 36 (Sprint 12 review): when config.old.log cannot be replaced, the sidecar removes it and moves the log again (tools/log-stuck-preload.cjs, "replace"); when that fails too ("held") it keeps the newest half of config.log in place, cut at a line, leaves config.old.log as it was, and logs "config.old.log could not be replaced" once per stuck spell (not again at the next trim; again in a new spell after a move went through)' + (process.platform === 'win32' ? '; and after recovery a real Windows reader leaves the latest line in the moved or trimmed log' : ''),
+      Object.values(results).length === (process.platform === 'win32' ? 7 : 5) && Object.values(results).every((v) => v === true), JSON.stringify(results));
   }
 
   // Finding 33 of the Sprint 12 review (the owner's ruling of 2026-11-28): a tournament URL
