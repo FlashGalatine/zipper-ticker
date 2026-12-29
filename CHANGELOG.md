@@ -10,6 +10,24 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.57] — 2026-12-29
+
+**Deploy from 1.0.55** with a backup of each bot and its stored ticker
+replay. Stop older helpers. Update the sidecar and manifests, then follow
+[Switching profiles](README.md#switching-profiles) to give each installation
+a separate folder, configuration, guard port and exact Streamer.bot name.
+Compile the new launcher with its own path, matching port and
+`REQUIRE_PROFILE` enabled. Verify the blocking queue, first replay and
+status in both directions off air. Single installations can keep the
+previous launcher. Older versions also need the applicable steps below.
+
+### Fixed
+
+- A pinned sidecar waits for its bot before sending data or accepting
+  commands. It checks again on reconnect and exits on a mismatched name.
+  Startup refuses an invalid profile or an unavailable guard instead of
+  letting two installations share a tournament (ZIP-28, ZIP-29).
+
 ## [1.0.55] — 2026-12-29
 
 **Deploy from 1.0.53** by backing up the current configuration, stored
@@ -895,7 +913,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.57...main
+[1.0.57]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...v1.0.57
 [1.0.55]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...v1.0.55
 [1.0.53]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...v1.0.53
 [1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51
