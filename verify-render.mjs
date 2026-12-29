@@ -57,12 +57,15 @@ const WS_URL = `ws://127.0.0.1:${WS_PORT}/`;
 
 // Sends a ticker:status through the mock's Ticker Command, the way the sidecar does
 // (the reserved command __status), and resolves once the mock has answered.
+// Mirror the sidecar's receipt of connection probes for the synthetic status
+// fixtures. Tests can supply an older list to model a delayed broadcast.
+const recentProbes = new Set();
 async function sendStatus(status) {
   const ws = new WebSocket(`ws://127.0.0.1:${WS_PORT}/`);
   try {
     await new Promise((res, rej) => { ws.once('open', res); ws.once('error', rej); });
     const answered = new Promise((res) => ws.on('message', (raw) => { try { if (JSON.parse(String(raw)).id === 'status') res(true); } catch {} }));
-    ws.send(JSON.stringify({ request: 'DoAction', id: 'status', action: { name: 'Ticker Command' }, args: { command: '__status', value: JSON.stringify(status) } }));
+    ws.send(JSON.stringify({ request: 'DoAction', id: 'status', action: { name: 'Ticker Command' }, args: { command: '__status', value: JSON.stringify({ dockProbes: [...recentProbes], ...status }) } }));
     await Promise.race([answered, sleep(3000)]);
   } finally {
     try { ws.close(); } catch {}
@@ -273,6 +276,14 @@ async function openPage(label, viewport, url, { init, initArg, route, setup, exp
   const problems = [];
   const fenced = [];
   page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
+  page.on('websocket', (ws) => ws.on('framesent', ({ payload }) => {
+    let m;
+    try { m = JSON.parse(payload); } catch { return; }
+    if (m.action?.name === 'Ticker Command' && m.args?.command === 'status' && m.args.value) {
+      recentProbes.add(m.args.value);
+      if (recentProbes.size > 32) recentProbes.delete(recentProbes.values().next().value);
+    }
+  }));
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     if (msg.text().startsWith('[zipper-ws-fence]')) {
@@ -828,6 +839,271 @@ try {
     };
   });
 
+  // ZIP-26. Observe what the dock hands to the real transport, including attempts
+  // while the mock's socket is down. No sidecar or automatic status in this suite.
+  {
+    const p = await openPage('settings across connections', { width: 700, height: 900 }, controlUrl, { init: noProbeInterval });
+    const { page } = p;
+    const click = (...ids) => page.evaluate((list) => {
+      for (const id of list) document.getElementById(id).click();
+    }, ids);
+    const writes = () => page.evaluate(() => window.sentSettings.splice(0));
+    const value = (id) => page.locator('#' + id).inputValue();
+    const fill = (id, v) => page.locator('#' + id).fill(v);
+    const settings = ['btn-seturl', 'btn-opts', 'btn-caps', 'btn-msg', 'msgon', 'autosched'];
+    const gated = () => page.evaluate((ids) => ids.every((id) => document.getElementById(id).disabled)
+      && ['btn-stop', 'btn-poll', 'btn-announce', 'topn', 'capstext', 'msgtext'].every((id) => !document.getElementById(id).disabled), settings);
+    const saved = { intervalMs: 65500, maxItems: 42, topN: 8, caps: { text: 'Saved', logo: '/logo.png' },
+      message: { text: 'Saved line', enabled: false } };
+    let step = 0;
+    const status = async (over = {}) => {
+      const mark = 'settings step ' + ++step;
+      await sendStatus(statusOf({ ...saved, ...over, seq: step, lastError: mark }));
+      await page.waitForFunction((m) => document.getElementById('status').textContent.includes(m), mark, { timeout: 4000 });
+    };
+    const exact = async (why, expected) => {
+      const got = await writes();
+      check('ZIP-26: ' + why, JSON.stringify(got) === JSON.stringify(expected), JSON.stringify(got));
+    };
+    try {
+      await page.waitForSelector('body:not(.offline)');
+      await page.evaluate(() => {
+        const send = window.__ZIPPER_SEND_COMMAND;
+        window.sentSettings = [];
+        window.queued = new Set();
+        window.addEventListener('sb:action-queued', e => window.queued.add(e.detail.id));
+        window.__ZIPPER_SEND_COMMAND = (cmd, value) => {
+          if (cmd !== 'status') window.sentSettings.push([cmd, ['setOptions', 'setCaps', 'setMessage'].includes(cmd) ? JSON.parse(value) : value]);
+          const id = send(cmd, value);
+          if (cmd !== 'status') window.lastSetting = id;
+          return id;
+        };
+      });
+      await fill('topn', '4');
+      await fill('capstext', 'Draft');
+      await click(...settings, 'btn-stop');
+      await exact('cold Apply and toggles cannot write defaults, Stop still works', [['stop', null]]);
+      const cold = await gated();
+      const malformed = await page.evaluate((full) => {
+        const bad = ['{', 'null', '{}', ...[{ type: 'ticker:update' }, { maxItems: '42' }, { topN: -1 },
+          { intervalMs: 0 }, { caps: { text: '' } }, { message: { text: '', enabled: 'false' } },
+          { seq: -1 }, { configWarning: { toString: null } }, { saveRetry: 'true' },
+          { auto: null }, { url: {} }, { polling: 'false' }].map((o) => JSON.stringify({ ...full, ...o }))];
+        return bad.map((value) => {
+          window.dispatchEvent(new CustomEvent('ticker:command', { detail: { command: '__status', value } }));
+          document.getElementById('btn-opts').click();
+          return document.getElementById('btn-opts').disabled && document.getElementById('maxitems').value === '20';
+        });
+      }, statusOf({ ...saved, dockProbes: [...recentProbes] }));
+      check('ZIP-26: missing, torn and malformed statuses neither unlock nor hydrate any field', cold && malformed.every(Boolean), JSON.stringify({ cold, malformed }));
+      await exact('invalid snapshots produce no writes', []);
+      await status();
+      check('ZIP-26: first status keeps drafts, fills siblings and displays fractional seconds',
+        await value('topn') === '4' && await value('capstext') === 'Draft' && await value('interval') === '65.5'
+        && await value('maxitems') === '42' && await value('capslogo') === '/logo.png' && await value('msgtext') === 'Saved line');
+      await click('btn-opts', 'btn-caps', 'msgon');
+      await exact('the three edits omit interval, limit, logo and saved message', [
+        ['setOptions', { topN: 4 }], ['setCaps', { text: 'Draft' }], ['setMessage', { enabled: true }],
+      ]);
+      await status({ topN: 4, caps: { ...saved.caps, text: 'Draft' }, message: { text: 'Saved line', enabled: true } });
+      await click('btn-opts', 'btn-caps', 'btn-msg', 'btn-seturl');
+      await exact('Apply without an edit writes nothing', []);
+      await fill('msgtext', 'Second line');
+      await click('msgon');
+      await exact('toggling with a draft still batches both changes once', [['setMessage', { text: 'Second line', enabled: false }]]);
+      await status({ message: { text: 'Second line', enabled: false } });
+      await fill('capslogo', '');
+      await fill('msgtext', '');
+      await click('btn-caps', 'btn-msg');
+      await exact('explicit clears omit the other fields', [['setCaps', { logo: '' }], ['setMessage', { text: '' }]]);
+      await status({ caps: { text: 'Other', logo: '' }, message: { enabled: false, text: '' } });
+      await fill('topn', '2');
+      const beforeReconnect = [...recentProbes];
+      await page.evaluate(() => fetch('/mock/kick'));
+      await page.waitForSelector('body.offline', { timeout: 3000 });
+      await fill('capstext', 'Offline');
+      await click('btn-opts', 'btn-caps');
+      const offline = await gated();
+      await page.waitForSelector('body:not(.offline)', { timeout: 12000 });
+      await click('btn-opts', 'btn-caps', 'msgon');
+      check('ZIP-26: both close and reconnect disarm settings until a fresh snapshot', offline && await gated());
+      await exact('neither the offline edit nor a reconnect with old values writes anything', []);
+      await page.evaluate((old) => {
+        window.dispatchEvent(new CustomEvent('ticker:command', { detail: { command: '__status', value: JSON.stringify(old) } }));
+      }, statusOf({ ...saved, dockProbes: beforeReconnect, maxItems: 41 }));
+      check('ZIP-26: a valid delayed snapshot from before reconnect cannot arm the new connection',
+        await gated() && await value('maxitems') !== '41');
+      await status({ maxItems: 17, intervalMs: 75000 });
+      await fill('msgtext', 'Local');
+      await status({ maxItems: 16, intervalMs: 75456, caps: { text: 'Remote', logo: '/new.png' }, message: { text: 'Remote', enabled: true } });
+      check('ZIP-26: after another writer, only untouched values refresh',
+        await value('topn') === '2' && await value('maxitems') === '16' && await value('interval') === '75.456'
+        && await value('capstext') === 'Offline' && await value('capslogo') === '/new.png' && await page.isChecked('#msgon'));
+      await click('btn-opts', 'btn-caps', 'btn-msg');
+      await exact('reapplying preserved drafts cannot undo another writer’s changes', [
+        ['setOptions', { topN: 2 }], ['setCaps', { text: 'Offline' }], ['setMessage', { text: 'Local' }],
+      ]);
+      await status({ topN: 2, caps: { text: 'Offline', logo: '/new.png' }, message: { text: 'Local', enabled: true } });
+      await fill('interval', '67.125');
+      await fill('maxitems', '24');
+      await click('btn-opts');
+      await exact('multiple options include the exact milliseconds and no untouched Top N', [['setOptions', { intervalMs: 67125, maxItems: 24 }]]);
+      await status({ intervalMs: 67125, maxItems: 24, configWarning: 'write problem', saveRetry: true });
+      if (await page.locator('#btn-retry').isVisible()) await click('btn-retry');
+      await exact('retry requests persistence of current sidecar state without resending a field', [['setOptions', {}]]);
+      await status({ intervalMs: 67125, maxItems: 24, configWarning: 'saves stopped after a hand edit' });
+      check('ZIP-26: no retry offered after a hand edit', !await page.locator('#btn-retry').isVisible());
+      // Returning from a rejected action leaves the edit marked for a manual retry.
+      await mockSwitch('/mock/missing?name=Ticker%20Command&on=1');
+      try {
+        await fill('topn', '7');
+        await click('btn-opts');
+        await page.waitForFunction(() => /Action missing/.test(document.getElementById('sb-note').textContent), null, { timeout: 4000 });
+      } finally { await mockSwitch('/mock/missing?name=Ticker%20Command&on=0'); }
+      await status({ maxItems: 13 });
+      check('ZIP-26: a refused settings request leaves a draft, with the latest sibling',
+        await value('topn') === '7' && await page.locator('#topn.dirty').count() === 1 && await value('maxitems') === '13');
+      await click('btn-opts');
+      await exact('retry after refusal resends just the rejected field', [['setOptions', { topN: 7 }], ['setOptions', { topN: 7 }]]);
+      await status({ topN: 7, maxItems: 13 });
+      check('ZIP-26: a successful retry settles the draft', await page.locator('#topn.dirty').count() === 0);
+      // No status ever confirmed our three values. A second dock won and the
+      // coalesced snapshot shows its changes. New edits must not replay old ones.
+      await fill('maxitems', '17');
+      await fill('capstext', 'First');
+      await fill('msgtext', 'First line');
+      await click('btn-opts', 'btn-caps', 'btn-msg');
+      await exact('send the original fields once', [
+        ['setOptions', { maxItems: 17 }], ['setCaps', { text: 'First' }], ['setMessage', { text: 'First line' }],
+      ]);
+      const other = { maxItems: 19, caps: { text: 'Other', logo: '/logo.png' }, message: { text: 'Other line', enabled: false } };
+      await status(other);
+      await fill('topn', '5');
+      await fill('capslogo', '/fresh.png');
+      await click('btn-opts', 'btn-caps', 'msgon');
+      await exact('new edits and a toggle do not replay unconfirmed changes over the other dock', [
+        ['setOptions', { topN: 5 }], ['setCaps', { logo: '/fresh.png' }], ['setMessage', { enabled: true }],
+      ]);
+      await status({ ...other, topN: 5, caps: { text: 'Other', logo: '/fresh.png' }, message: { text: 'Other line', enabled: true } });
+      await click('btn-opts', 'btn-caps', 'btn-msg');
+      await exact('Apply with no new edits can explicitly retry the unconfirmed drafts', [
+        ['setOptions', { maxItems: 17 }], ['setCaps', { text: 'First' }], ['setMessage', { text: 'First line' }],
+      ]);
+      await status({ maxItems: 17, caps: { text: 'First', logo: '/fresh.png' }, message: { text: 'First line', enabled: true } });
+      await click('msgon', 'autosched');
+      await page.waitForSelector('body.no-sidecar', { timeout: 6000 });
+      const silent = await gated();
+      await status({ message: { text: 'Recovered', enabled: true } });
+      check('ZIP-26: after a lost sidecar with the socket still open, both toggles take the first live values',
+        silent && await page.isChecked('#msgon') && await page.isChecked('#autosched')
+        && !await page.locator('#msgon.dirty, #autosched.dirty').count() && !await gated());
+
+      await writes();
+      await status();
+      // Only a definite failure makes the submitted text a new draft again.
+      // A retry can be an intentional clear, and a newer edit must always win.
+      for (const [draft, edit] of [['New event at 9'], [''], ['Earlier event', 'Replacement event']]) {
+        await fill('msgtext', draft);
+        await mockSwitch('/mock/missing?name=Ticker%20Command&on=1');
+        try {
+          await click('msgon');
+          await page.waitForFunction(() => /Action missing/.test(document.getElementById('sb-note').textContent), null, { timeout: 4000 });
+        } finally { await mockSwitch('/mock/missing?name=Ticker%20Command&on=0'); }
+        await exact('a refusal never retries by itself', [['setMessage', { text: draft, enabled: true }]]);
+        await status();
+        if (edit) await fill('msgtext', edit);
+        await click('msgon');
+        const text = edit ?? draft;
+        await exact('retry after a refusal enables the intended text ' + JSON.stringify(text), [['setMessage', { text, enabled: true }]]);
+        await status({ message: { text, enabled: true } });
+        await status();
+      }
+
+      // The first refusal arrives after a second submission for the same
+      // field. Only the matching request can make text unsent again.
+      await fill('msgtext', 'Older');
+      await click('btn-msg');
+      const oldId = await page.evaluate(() => window.lastSetting);
+      await fill('msgtext', 'Newer');
+      await click('btn-msg');
+      await page.evaluate(id => window.dispatchEvent(new CustomEvent('sb:action-error',
+        { detail: { id, action: 'Ticker Command', error: 'Delayed refusal' } })), oldId);
+      await writes();
+      await status();
+      await click('msgon');
+      await exact('a stale refusal cannot replay the newer submission', [['setMessage', { enabled: true }]]);
+      await status({ message: { text: 'Newer', enabled: true } });
+      await status();
+
+      // Hold one request on the wire and drop the whole connection. A message
+      // queued behind it definitely did not go out. One on the wire might have.
+      for (const queued of [true, false]) {
+        const text = queued ? 'Waiting in the queue' : 'Already on the wire';
+        await fill('msgtext', text);
+        await mockSwitch('/mock/delay?name=Ticker%20Command&ms=3500');
+        try {
+          if (queued) await click('btn-poll');
+          await click('msgon');
+          await page.evaluate(() => fetch('/mock/kick'));
+          await page.waitForSelector('body.offline', { timeout: 3000 });
+        } finally { await mockSwitch('/mock/delay?name=Ticker%20Command&ms=0'); }
+        await writes();
+        await page.waitForSelector('body:not(.offline)', { timeout: 12000 });
+        await status();
+        await click('msgon');
+        await exact(queued ? 'resend a dropped draft on the next click' : 'never replay an uncertain submission on a toggle',
+          [['setMessage', queued ? { text, enabled: true } : { enabled: true }]]);
+        await status({ message: { text, enabled: true } });
+        await status();
+      }
+
+      // No relay echo means there was no sidecar heartbeat to time out.
+      // A separate error broadcast must not cancel either switch's recovery.
+      for (const unrelatedError of [false, true]) {
+        await fill('msgtext', 'Keep this draft');
+        await mockSwitch('/mock/silent?name=Ticker%20Command&on=1');
+        try {
+          await click('autosched', 'msgon');
+          // Each silent action can hold the transport for 800 ms. Start the
+          // wait at the second acknowledgement, regardless of queue depth.
+          await page.waitForFunction(() => window.queued.has(window.lastSetting), null, { timeout: 5000 });
+          if (unrelatedError) await page.evaluate(() => window.dispatchEvent(
+            new CustomEvent('ticker:error', { detail: { message: 'Other action failed' } })));
+          await sleep(2000);
+        } finally { await mockSwitch('/mock/silent?name=Ticker%20Command&on=0'); }
+        await status();
+        check('ZIP-26: unanswered switches recover from the live status and keep the draft, other error=' + unrelatedError,
+          !await page.isChecked('#msgon') && await page.isChecked('#autosched')
+          && !await page.locator('#msgon.dirty, #autosched.dirty').count() && await value('msgtext') === 'Keep this draft'
+          && await page.locator('#msgtext.dirty').count() === 1,
+          JSON.stringify(await page.evaluate(() => ['msgon', 'autosched', 'msgtext'].map(id => {
+            const box = document.getElementById(id);
+            return [id, box.checked, box.className, box.value, box.disabled];
+          }))));
+        await writes();
+        await page.locator('#msgtext').press('Escape');
+        await status({ auto: { ...statusOf().auto, enabled: false }, message: { ...saved.message, enabled: true } });
+        await status();
+      }
+
+      // Neither an older timeout nor its late echo can settle a newer click.
+      await mockSwitch('/mock/silent?name=Ticker%20Command&on=1');
+      try {
+        await click('autosched');
+        await page.waitForFunction(() => window.queued.has(window.lastSetting), null, { timeout: 5000 });
+        await sleep(850);
+        await click('autosched');
+        await sleep(950);
+      } finally { await mockSwitch('/mock/silent?name=Ticker%20Command&on=0'); }
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('ticker:command',
+        { detail: { command: 'setAutoSchedule', value: 'false' } })));
+      await status({ auto: { ...statusOf().auto, enabled: false } });
+      check('ZIP-26: an older timeout and echo leave the newer click pending',
+        await page.isChecked('#autosched') && await page.locator('#autosched.dirty').count() === 1);
+      await status();
+    } finally { await closePage(p); }
+  }
+
   // Edits kept (ZIP-03, row 6.1): a field is dirty from its first input until a status
   // carries the value its own Apply or Set sent, as the sidecar stores it. No sidecar runs
   // here: the test sends the statuses one would (sendStatus), each with a marker in
@@ -953,8 +1229,8 @@ try {
       const staleOn = await box('msgon');
       seenOn.push(await status({ message: { enabled: true, text: 'Live message' }, caps: { text: 'Typed cap', logo: '' } }));
       const settledOn = await box('msgon');
-      check('control (row 6.1): the message checkbox, ticked, sends its state with the text in the box (it counts as the message Apply), stays ticked through a status that still says off, and is settled by one that says on',
-        seenOn.every(Boolean) && msgSent?.enabled === true && msgSent?.text === 'Live message' && staleOn.value === true && staleOn.dirty === true && settledOn.value === true && settledOn.dirty === false,
+      check('control (row 6.1): the message checkbox, ticked, sends its state without untouched text, stays ticked through a status that still says off, and is settled by one that says on',
+        seenOn.every(Boolean) && msgSent?.enabled === true && !('text' in msgSent) && staleOn.value === true && staleOn.dirty === true && settledOn.value === true && settledOn.dirty === false,
         JSON.stringify({ seenOn, msgSent, staleOn, settledOn }));
       from = bus.seen.length;
       await page.click('#autosched');
@@ -1631,7 +1907,7 @@ try {
     };
     const boxes = () => page.evaluate(() => {
       const b = (id) => { const el = document.getElementById(id); return { checked: el.checked, dirty: el.classList.contains('dirty') }; };
-      return { autosched: b('autosched'), msgon: b('msgon'), note: document.getElementById('page-note').textContent, sb: document.getElementById('sb-note').textContent };
+      return { blocked: document.getElementById('msgon').disabled && document.getElementById('autosched').disabled, autosched: b('autosched'), msgon: b('msgon'), note: document.getElementById('page-note').textContent, sb: document.getElementById('sb-note').textContent };
     });
     // Both boxes show the live state, unmarked.
     const isLive = (b) => !!b && b.autosched.checked === true && b.autosched.dirty === false && b.msgon.checked === false && b.msgon.dirty === false;
@@ -1692,8 +1968,8 @@ try {
     check('control (review finding 15): an Auto start/stop click that Streamer.bot refuses ("Action missing") puts the box back as the last status had it, unmarked, and a status after it that carries that state leaves it so',
       r.firstSeen && isLive(r.start) && /Action missing/.test(r.refused?.sb || '') && isLive(r.refused) && r.refusedSeen && isLive(r.refusedAfter),
       JSON.stringify({ start: r.start, refused: r.refused, refusedSeen: r.refusedSeen, refusedAfter: r.refusedAfter }));
-    check('control (review finding 15): Auto start/stop and "Show this instead of results" clicked while Streamer.bot is offline (nothing sent) go back as the last status had them, unmarked, with the note that the click was not sent; a status after the reconnect that carries that state leaves them so',
-      r.offline === true && isLive(r.offlineBoxes) && r.offlineBoxes.note === 'Not connected to Streamer.bot: that click was not sent.' && r.offlineSeen && isLive(r.offlineAfter),
+    check('control (review finding 15): Auto start/stop and "Show this instead of results" stay disabled while offline, unmarked and as the last status had them; a status after the reconnect that carries that state leaves them so',
+      r.offline === true && isLive(r.offlineBoxes) && r.offlineBoxes.blocked && /Streamer.bot offline/.test(r.offlineBoxes.sb) && r.offlineSeen && isLive(r.offlineAfter),
       JSON.stringify({ offline: r.offline, offlineBoxes: r.offlineBoxes, offlineSeen: r.offlineSeen, offlineAfter: r.offlineAfter }));
     check('control (review finding 15): an Auto start/stop click waiting behind another at a close (never sent) goes back as the last status had it, unmarked, with the note that 1 click was not sent; a status after the reconnect that carries that state leaves it so',
       isLive(r.waiting) && /^1 click was not sent/.test(r.waiting?.note || '') && r.waitingSeen && isLive(r.waitingAfter),
@@ -1763,6 +2039,10 @@ try {
     try {
       await page.waitForSelector('body:not(.offline)', { timeout: 8000 });
       await sleep(1000);
+      await sendStatus(statusOf({ lastError: 'bleed-ready' }));
+      await page.waitForFunction(() => document.getElementById('status').textContent.includes('bleed-ready'));
+      await page.fill('#interval', '35');
+      await page.fill('#maxitems', '23');
       await mockSwitch('/mock/bleed?on=1');
       const from = bus.seen.length;
       await page.evaluate(() => { window.__ZIPPER_SEND_COMMAND('status'); document.getElementById('btn-opts').click(); });
@@ -1775,7 +2055,7 @@ try {
     }
     const opts = (() => { try { return JSON.parse(cmds[1]?.value); } catch { return null; } })();
     check('control (decision 13): under the mock\'s bleed mode, the page\'s status probe and an Apply sent together each run once, with their own arguments',
-      cmds.length === 2 && cmds[0].command === 'status' && cmds[0].value === '' && cmds[1].command === 'setOptions' && opts?.intervalMs === 30000 && opts?.maxItems === 20,
+      cmds.length === 2 && cmds[0].command === 'status' && cmds[0].value === '' && cmds[1].command === 'setOptions' && opts?.intervalMs === 35000 && opts?.maxItems === 23 && !('topN' in opts),
       JSON.stringify(cmds));
     await closePage(p);
   }

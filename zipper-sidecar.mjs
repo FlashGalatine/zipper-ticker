@@ -2039,6 +2039,9 @@ function announce(text) {
 // control page unwraps it. dispatch() below ignores it (echo guard). Its `seq` tells
 // the send queue which broadcast is this status's own. It is built when it is sent.
 let statusSeq = 0;
+// Public connection ids only. Keep several docks across coalesced statuses,
+// in memory only, bounded even if a dock keeps reconnecting.
+const dockProbes = new Set();
 function pushStatus() {
   const seq = ++statusSeq;
   sendJob('Ticker Command', 'status', () => ({ command: '__status', value: JSON.stringify(statusSnapshot(seq)) }), statusMatch(seq));
@@ -2048,6 +2051,7 @@ function statusSnapshot(seq) {
   return {
     type: 'ticker:status',
     seq,
+    dockProbes: [...dockProbes],
     polling,
     url: shownUrl(config.tournamentUrl), // a key in it redacted (row 5.3)
     platform: platformName,
@@ -2070,6 +2074,8 @@ function statusSnapshot(seq) {
     // after a hand edit, or a failed write (rows 5.1 to 5.4); "" otherwise. A good poll
     // and setUrl never clear it.
     configWarning: configWarning(),
+    // Only transient write errors can be retried without a restart.
+    saveRetry: configWarnings.has('write') && !configEditedByHand && !configLoadProblem,
     // A non-fatal fact about the last good poll (row 8.3), every key redacted; "" otherwise.
     pollNotice,
     intervalMs: config.pollIntervalMs,
@@ -2164,10 +2170,9 @@ function dispatch(command, value) {
       const refusal = url && url.startsWith('stub:') ? stubRefusal(url) : null;
       if (refusal) { refuse(refusal); return; }
       if (url === config.tournamentUrl) {
-        // The URL already set, after trimming (row 4.6, a choice left open; see the sprint
-        // notes). The control page's Set button sends setUrl on every click, so this is
-        // not a new tournament: the strip is not blanked (after an auto-stop on a completed
-        // event no poll would come to replace a blank), the result kept and the event's
+        // Even after a deliberate re-apply, the same URL is still the same event (row 4.6).
+        // Keep the strip populated. After an auto-stop on a completed event no poll
+        // would come to replace a blank. The result and the event's
         // state stay, and a poll in flight goes on. While polling it asks for a poll, as
         // pollNow does; with polling off it does nothing but answer.
         if (polling) requestPoll(true);
@@ -2261,10 +2266,10 @@ function dispatch(command, value) {
       pushStatus();
       return;
     }
-    // Batched setters — the control page sends ONE of these per button so it
+    // Batched setters — the control page sends at most one per edit so it
     // never fires a burst of DoActions (Streamer.bot bleeds arguments between
     // action invocations that arrive within a few ms, which corrupted the caps
-    // text). Value is a JSON object. The per-field commands above stay for a
+    // text). Value is a JSON patch with the edited fields. The per-field commands above stay for a
     // Stream Deck, where one action fires at a time, and setTopN for chat too (the one
     // setter in Ticker Command's chat list).
     case 'setCaps': {
@@ -2310,12 +2315,18 @@ function dispatch(command, value) {
       pushStatus();
       return;
     case 'setOptions': {
-      // The control page sends all three on every Apply. A changed maxItems or topN
+      // The dock sends only edited fields. A changed maxItems or topN
       // rebuilds the payload from the last result and pushes it at once (applyOptions),
       // as setMaxItems and setTopN do. A new interval is a reschedule through the one
       // next-delay function, so it cannot cut a longer error backoff or a Retry-After
       // short (ZIP-13).
       const o = parseJson(value);
+      // An explicit empty patch retries a failed disk write. Leave the poll timer alone.
+      if (o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === 0) {
+        persist();
+        pushStatus();
+        return;
+      }
       let rebuild = false;
       if (o && typeof o === 'object') {
         if (o.intervalMs !== undefined) config.pollIntervalMs = clampInt(o.intervalMs, MIN_INTERVAL_MS, 3600000, config.pollIntervalMs);
@@ -2335,6 +2346,11 @@ function dispatch(command, value) {
       return;
     }
     case 'status':
+      if (/^dock:[a-f0-9]{32}$/.test(value) && redact(value) === value) {
+        dockProbes.delete(value);
+        dockProbes.add(value);
+        if (dockProbes.size > 32) dockProbes.delete(dockProbes.values().next().value);
+      }
       // The control page asks every 10 s while it is open: a push still owed (Ticker Push
       // was missing and has been added since, with the socket kept open) is paid here.
       payOwedPush();
