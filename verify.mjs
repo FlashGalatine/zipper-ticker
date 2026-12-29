@@ -3641,6 +3641,7 @@ async function testProfiles() {
     sc = launch('profile handoff', {}, { sidecarArgs: launchArgs });
     check('profile: waits with its own guard while the bot is unavailable',
       !!await waitFor(() => sc.out.includes('SB WS error')) && !sc.gone() && await portAnswers(GUARD_PORT));
+    let refusePush = false;
     server = new WebSocketServer({ port: WS_PORT, host: '127.0.0.1' });
     await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
     server.on('connection', (ws) => {
@@ -3650,6 +3651,10 @@ async function testProfiles() {
         const m = JSON.parse(raw.toString());
         frames.push(m);
         if (ws.readyState !== WebSocket.OPEN) return;
+        if (refusePush && m.action?.name === 'Ticker Push') {
+          ws.send(JSON.stringify({ id: m.id, status: 'error', error: 'Ticker Push was not found' }));
+          return;
+        }
         ws.send(JSON.stringify({ id: m.id, status: 'ok' }));
         if (m.action?.name === 'Ticker Command') command(ws, m.args.command, m.args.value);
       });
@@ -3717,6 +3722,83 @@ async function testProfiles() {
       final?.args?.tickerPayload.includes('Winner A') &&
       !!await waitFor(async () => (await readJsonFile(config))?.autoStart === false));
     await sc.stop();
+
+    // A refused final is still owed across a second restart, even when the
+    // operator turned off scheduling after the original automatic stop.
+    const finalUrl = 'stub:' + TMP_REL + '/profiles/final.json';
+    const latest = bot => {
+      const status = bot.frames.findLast(f => f.args?.command === '__status');
+      return status && JSON.parse(status.args.value);
+    };
+    const returnToA = async label => {
+      const index = visits.length;
+      sc = launch(label, {}, { sidecarArgs: launchArgs });
+      const bot = await waitFor(() => visits[index]);
+      if (!bot) throw new Error('No connection for ' + label);
+      hello(bot.ws, pin.instanceName);
+      return bot;
+    };
+    await writeFile(config, JSON.stringify({ autoStart: true, autoSchedule: true, tournamentUrl: finalUrl }));
+    refusePush = true;
+    const refused = await returnToA('profile refused final');
+    if (!await waitFor(() => latest(refused)?.auto.stopped === 'completed' &&
+      refused.frames.some(f => f.action?.name === 'Ticker Push'))) throw new Error('No refused final');
+    command(refused.ws, 'setAutoSchedule', 'off');
+    const owed = await waitFor(async () => {
+      const c = await readJsonFile(config);
+      return c?.autoSchedule === false && c;
+    });
+    check('profile: a refused final keeps its own restart intent after scheduling is disabled',
+      owed?.autoStart === true && owed.retryFinal === true);
+    const handoff = visits.length;
+    refused.ws.terminate();
+    const wrong = await waitFor(() => visits[handoff], 6000);
+    if (!wrong) throw new Error('No handoff for refused final');
+    hello(wrong.ws, 'Desk B');
+    await waitFor(sc.gone, 2000);
+    check('profile: the refused final never reaches another bot', sc.code === 1 && !wrong.frames.length);
+    await sc.stop();
+
+    const again = await returnToA('profile refused again');
+    await waitFor(() => again.frames.some(f => f.action?.name === 'Ticker Push'));
+    await waitFor(() => latest(again)?.lastPollAt);
+    await sc.stop();
+    const retained = await readJsonFile(config);
+    check('profile: a second refusal does not lose the retry or arm a regular poll',
+      retained?.autoStart === true && retained.retryFinal === true && latest(again)?.polling === false);
+    refusePush = false;
+    const recovered = await returnToA('profile recovering with scheduling off');
+    const delivered = await waitFor(() => recovered.frames.find(f => f.args?.tickerPayload?.includes('Winner A')));
+    await waitFor(async () => (await readJsonFile(config))?.autoStart === false);
+    const disk = await readJsonFile(config);
+    check('profile: queueing the recovered final stops polling even with scheduling disabled',
+      !!delivered && latest(recovered)?.polling === false && latest(recovered)?.auto.stopped === 'completed' &&
+      !latest(recovered)?.nextPollAt && disk?.autoStart === false && disk.autoSchedule === false && !disk.retryFinal);
+    await sc.stop();
+
+    // Stop and a different URL both cancel an owed final. Ordinary automatic
+    // startup with scheduling disabled still polls a completed event.
+    for (const [name, value] of [['stop', ''], ['setUrl', 'stub:' + TMP_REL + '/profiles/other.json']]) {
+      await writeFile(config, JSON.stringify(owed));
+      refusePush = true;
+      const bot = await returnToA('cancel final by ' + name);
+      if (!await waitFor(() => bot.frames.some(f => f.action?.name === 'Ticker Push'))) throw new Error('No final to cancel');
+      command(bot.ws, name, value);
+      const cancelled = await waitFor(async () => {
+        const c = await readJsonFile(config);
+        return c?.autoStart === false && !c.retryFinal && (name === 'stop' || c.tournamentUrl === value);
+      });
+      check('profile: ' + name + ' cancels final recovery across restarts', !!cancelled);
+      await sc.stop();
+    }
+    refusePush = false;
+    await writeFile(config, JSON.stringify({ autoStart: true, autoSchedule: false, tournamentUrl: finalUrl }));
+    const continuous = await returnToA('profile regular start with scheduling off');
+    const running = await waitFor(() => latest(continuous)?.nextPollAt && latest(continuous));
+    await sc.stop();
+    const saved = await readJsonFile(config);
+    check('profile: normal polling with scheduling disabled stays on', running?.polling === true &&
+      running.auto.stopped === null && saved?.autoStart === true && !saved.retryFinal);
 
     // No external requests. The stand-in records only the host chosen by the
     // adapter. Start polling on launch to test that polling also waits for Hello.
@@ -10196,7 +10278,9 @@ function testDocsSweep() {
         && !setupText.includes('can reach the server was not checked'),
       // Round 1's doc lines. The stop row: a poll under way that comes back completed is not an
       // auto-stop (afterPoll returns before it once polling is off, and stop clears it).
-      stop: sidecar.includes('function afterPoll() {\n  waitingUntil = null;\n  if (!polling) return;\n  if (config.autoSchedule && !consecutiveErrors && eventState === \'completed\') {')
+      stop: sidecar.includes('function afterPoll() {\n  waitingUntil = null;\n  if (!polling) return;')
+        && between(sidecar, 'function afterPoll() {', '\n}\n').includes("if (!consecutiveErrors && (finalRecovery === 'fetch' || (config.autoSchedule && eventState === 'completed'))) {")
+        && between(sidecar, 'function stopPolling() {', '\n}\n').includes('finalRecovery = null;')
         && between(sidecar, 'function stopPolling() {', '\n}\n').includes('autoStopped = null;')
         && stopRow.includes('its result is still pushed when it changed the strip; one that comes back `completed` is not an auto-stop (`auto.stopped` stays `null`).'),
       // A ticker:command whose command or value cannot be read as text: ignored, logged, no status.

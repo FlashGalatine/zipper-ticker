@@ -347,7 +347,9 @@ let eventState = null; // last fetched tournament state (upcoming/in_progress/co
 let eventStartAt = null; // platform's advertised start time (ISO), when it has one
 let waitingUntil = null; // set while auto-scheduling waits before an upcoming event: its next check
 let autoStopped = null; // 'completed' after an automatic stop, for the status line
-let finalPushPending = false; // only meaningful during a profile's automatic stop
+// A pinned profile owes one final result. A restart must fetch it again
+// before the push can be acknowledged, even with auto-scheduling off.
+let finalRecovery = null; // 'fetch' | 'push' | null
 let urlGeneration = 0; // ZIP-02: bumped by every accepted setUrl; a poll keeps the one it began under
 let pollAgain = false; // a pollNow or start that arrived while a poll was in flight
 let pollAbort = null; // the AbortController of the poll in flight
@@ -761,6 +763,8 @@ function adoptConfig(parsed) {
     autoSchedule: parsed.autoSchedule === undefined ? true : !!parsed.autoSchedule,
     autoStart: !!parsed.autoStart,
   };
+  finalRecovery = expectedInstance && config.autoStart && config.tournamentUrl && parsed.retryFinal === true
+    ? 'fetch' : null;
   setRedactions();
   keysInUse.challonge = keyFor(config.challongeApiKey, 'challongeApiKey', 'CHALLONGE_API_KEY');
   keysInUse.startgg = keyFor(config.startggApiKey, 'startggApiKey', 'STARTGG_API_KEY');
@@ -789,11 +793,11 @@ async function saveConfig() {
     return;
   }
   if (configEditedByHand) return;
-  // A handoff ends the pinned process and discards in-memory retries. Keep
-  // restart intent until this bot queues the final result. An explicit stop
-  // or URL change clears autoStopped and always wins.
-  const retryFinal = autoStopped === 'completed' && finalPushPending;
-  const text = JSON.stringify({ ...config, autoStart: polling || retryFinal }, null, 2);
+  // A handoff discards the in-memory result. Persist the distinction between
+  // a one-time recovery and a regular poll loop until the final is queued.
+  const text = JSON.stringify({
+    ...config, autoStart: polling || !!finalRecovery, retryFinal: finalRecovery ? true : undefined,
+  }, null, 2);
   try {
     await writeFlushed(TMP_PATH, text);
     // Row 5.4: a hand edit since the last read or write is left as it is.
@@ -1019,6 +1023,7 @@ function stopPolling() {
   polling = false;
   waitingUntil = null;
   autoStopped = null;
+  finalRecovery = null;
   pollAgain = false;
   disarmPoll();
   persist();
@@ -1133,12 +1138,14 @@ function scheduleRegular() {
 function afterPoll() {
   waitingUntil = null;
   if (!polling) return;
-  if (config.autoSchedule && !consecutiveErrors && eventState === 'completed') {
+  // During recovery use normal backoff on errors, then stop after the
+  // first successful fetch. Changing the scheduler cannot turn it into a loop.
+  if (!consecutiveErrors && (finalRecovery === 'fetch' || (config.autoSchedule && eventState === 'completed'))) {
     polling = false;
-    autoStopped = 'completed';
-    finalPushPending = !!expectedInstance && (pushOwed || !pushSettled);
+    autoStopped = eventState === 'completed' ? 'completed' : null;
+    finalRecovery = expectedInstance && (pushOwed || !pushSettled) ? 'push' : null;
     persist();
-    log('event completed — polling auto-stopped');
+    log(autoStopped ? 'event completed — polling auto-stopped' : 'recovery finished — polling stopped');
     return;
   }
   const next = scheduleRegular();
@@ -2085,8 +2092,8 @@ function pushUpdate(payload) {
     if (outcome === 'queued') {
       pushOwed = false;
       if (pushRetryTimer) { clearTimeout(pushRetryTimer); pushRetryTimer = null; }
-      if (autoStopped === 'completed' && finalPushPending) {
-        finalPushPending = false;
+      if (finalRecovery === 'push') {
+        finalRecovery = null;
         persist();
       }
       return;
@@ -2281,22 +2288,24 @@ function dispatch(command, value) {
       lastPayload = blankPayload();
       pushCurrent();
       lastHash = null; // the new URL's first good poll is pushed, whatever it holds
-      if (!config.tournamentUrl) {
-        // ZIP-12: with no URL there is nothing to poll, so clearing it stops polling.
+      if (!config.tournamentUrl || finalRecovery === 'fetch') {
+        // Clearing the URL stops polling. A one-time fetch for the previous
+        // event must not turn polling on for its replacement, either.
         polling = false;
         pollAgain = false;
         disarmPoll();
       }
+      finalRecovery = null;
       persist();
       requestPoll(true); // nothing while polling is off
       pushStatus();
       return;
     }
-    case 'start': startPolling(); return;
+    case 'start': finalRecovery = null; startPolling(); return;
     case 'stop': stopPolling(); return;
     case 'pollNow':
       if (!config.tournamentUrl) { refuse(NO_URL_MESSAGE); return; }
-      if (!polling) { polling = true; autoStopped = null; persist(); }
+      if (!polling || finalRecovery) { polling = true; autoStopped = null; finalRecovery = null; persist(); }
       // Once the gap and any Retry-After allow; the status says when (nextPollAt).
       requestPoll(true);
       pushStatus();

@@ -373,6 +373,11 @@ It exits on a different name, a broken profile file or a failed guard bind.
 If the event ends while disconnected, polling pauses. The saved polling
 switch stays on until the bot queues the final update, so a fresh launch
 can fetch the result again. An explicit stop cancels that restart.
+
+The pinned profile saves `retryFinal` for this recovery. Even if automatic
+scheduling was turned off after completion, recovery stops after one
+successful fetch. A new tournament cancels the previous retry. Use Start
+polling to request regular polling again.
 For a manual start, use `node zipper-sidecar.mjs --profile-port=7496` with
 the number for that folder. The flag requires the file even if it went
 missing. A plain launch also reads the file when present. With no file or
