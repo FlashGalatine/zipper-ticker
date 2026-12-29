@@ -2147,8 +2147,9 @@ try {
         dur: () => { const a = anim(); return a ? a.effect.getComputedTiming().duration : null; },
         // Pauses the loop ms into its animation, then lets two frames pass for its events.
         async seek(ms) { const a = anim(); if (!a) return false; a.pause(); a.currentTime = ms; await frame(); await frame(); return true; },
-        // Lets a paused loop run on in real time.
-        async play() { const a = anim(); if (!a) return false; a.play(); await frame(); return true; },
+        // The next frame can arrive while play() is still pending.
+        // Wait for the animation clock to resume before timing its travel.
+        async play() { const a = anim(); if (!a) return false; a.play(); await a.ready; return true; },
         // Where the loop now running started, as first recorded (in the task that built it):
         // its time, duration and end, the px into it (t / d × w), and when.
         startOf() {
@@ -2464,7 +2465,12 @@ try {
       await sleep(300);
       const d0 = await zt(page, () => window.__zt.dur());
       await zt(page, (t) => window.__zt.seek(t), Math.min(d0 - FADE_THRESHOLD_MS - 10000, 300000));
-      await zt(page, () => window.__zt.play());
+      const running = await zt(page, async () => {
+        await window.__zt.play();
+        const a = document.getElementById('track').getAnimations().find(x => x.animationName === 'ticker-scroll');
+        return a?.playState === 'running' && !a.pending && a.startTime != null;
+      });
+      check('crawl: the running fade measurement starts after playback has resumed', running);
       const one = await fadeIn({ ...sample, message: { lines: ['The fade keeps its place'] } });
       const s1 = one.after.start;
       const took1 = s1 ? s1.at - one.before.at : NaN;
