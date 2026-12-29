@@ -10,6 +10,25 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.53] — 2026-12-29
+
+**Deploy from 1.0.51** by stopping the old sidecar and updating
+`zipper-sidecar.mjs`, `zipper-shared/control.html` and both package manifests
+together. Preserve `config.json` and the stored ticker payload. Start one
+sidecar and reload every control dock. Leave the overlay and C# actions
+in place. If upgrading from 1.0.36, also follow the dependency steps below.
+
+### Fixed
+
+- The dock waits for current settings on each connection and keeps your drafts
+  through reconnects. Apply sends only edited fields in a single command.
+  Changing Top N leaves the interval and limit alone, including fractional
+  seconds. Editing the caption preserves the logo, and switching on a saved
+  message keeps its text (ZIP-26).
+- A failed write offers **Retry failed save**. It saves the current sidecar
+  state without copying newer drafts or stale values from the dock. The
+  safeguards for a damaged file or a hand edit still apply.
+
 ## [1.0.51] — 2026-12-29
 
 **Deploy from 1.0.36** by stopping the old sidecar and copying the matching
@@ -857,7 +876,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...main
+[1.0.53]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...v1.0.53
 [1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51
 [1.0.36]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...v1.0.36
 [1.0.34]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.32...v1.0.34
