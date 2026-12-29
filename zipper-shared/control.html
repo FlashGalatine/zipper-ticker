@@ -309,6 +309,7 @@
       if (probeIds.size > 64) probeIds.delete(probeIds.values().next().value);
     }
     if (key !== id) setTimeout(() => startEchoWait(key), NO_ANSWER_MS);
+    return key;
   }
   function markLate(id) {
     const e = awaitingEcho.get(id);
@@ -321,7 +322,18 @@
   function startEchoWait(id) {
     const e = awaitingEcho.get(id);
     if (!e || e.timer || e.late) return;
-    e.timer = setTimeout(() => { e.timer = null; markLate(id); link.noAnswer.add(e.action); showBanner(); }, ECHO_WAIT_MS);
+    e.timer = setTimeout(() => {
+      e.timer = null;
+      markLate(id);
+      // No echo means no heartbeat will run. Retire only this click and ask
+      // for a fresh snapshot. A later click has its own id and wait.
+      if (pendingBox(id)) {
+        revertBoxesOf(new Set([id]));
+        probe();
+      }
+      if (!e.suppressNoAnswer) link.noAnswer.add(e.action);
+      showBanner();
+    }, ECHO_WAIT_MS);
   }
   function endEchoWait(id) {
     const e = awaitingEcho.get(id);
@@ -348,8 +360,7 @@
       return false;
     }
     if (clickNote) { clickNote = ''; showNotes(); }
-    track(id, { action: 'Ticker Command', command: String(command), value: value == null ? '' : String(value), probe: false });
-    return id;
+    return track(id, { action: 'Ticker Command', command: String(command), value: value == null ? '' : String(value), probe: false });
   };
   function newSendId() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -401,7 +412,7 @@
   // its send stays dirty. Dirty fields are marked, and Esc puts the live value back. A
   // logo the sidecar refuses stays dirty, and the status line says why.
   const FIELDS = ['url', 'interval', 'maxitems', 'topn', 'capstext', 'capslogo', 'msgtext', 'msgon', 'autosched'];
-  const dirty = new Map(); // field id → the send that settles it, { box, expect }, or null before one
+  const dirty = new Map(); // field id → the send that settles it, { box, expect, request }, or null before one
   const live = {};         // field id → what the last status put in the box
   const liveRaw = { interval: 30000, maxitems: 20, topn: 0 }; // the same in the status's own terms
   const boxValue = (id) => ($(id).type === 'checkbox' ? $(id).checked : $(id).value);
@@ -412,7 +423,16 @@
   function markClean(id) { dirty.delete(id); boxRequest.delete(id); $(id).classList.remove('dirty'); }
   // A dirty field was sent: what its box held, and what a status will carry once the
   // sidecar has it.
-  function noteSent(id, expect) { if (dirty.has(id)) dirty.set(id, { box: boxValue(id), expect }); }
+  function noteSent(id, expect, request) {
+    if (dirty.has(id)) dirty.set(id, { box: boxValue(id), expect, request });
+  }
+  // A refused action or an unsent queue entry definitely did not run. Let
+  // the next toggle include that draft, even an explicit clear. For an
+  // unknown outcome, only an explicit Apply may submit the text again.
+  function restoreUnsentText(ids) {
+    const sent = dirty.get('msgtext');
+    if (sent && ids.has(sent.request) && boxValue('msgtext') === sent.box) markDirty('msgtext');
+  }
   function revert(id) { markClean(id); setBox(id, live[id]); }
   // A checkbox's click is its Apply, and every status carries the box's whole state. So a
   // click that never reached Ticker Command puts the box back as the last status had it
@@ -422,6 +442,7 @@
   // reload, and a second click would send the opposite. The request each box's last send
   // went out on, kept until the box is settled or put back:
   const boxRequest = new Map(); // 'autosched' or 'msgon' → request id
+  function pendingBox(id) { return [...boxRequest.values()].includes(id); }
   function revertBoxesOf(ids) { for (const [id, req] of [...boxRequest]) if (ids.has(req)) revert(id); }
   awaitSettings();
   // A value from a status (raw: as the status carries it). A clean field takes it; a dirty
@@ -518,7 +539,7 @@
     if (!Object.keys(m).length) return false;
     const id = send('setMessage', JSON.stringify(m));
     if (!id) return false;
-    if ('text' in m) noteSent('msgtext', m.text.slice(0, 1000));
+    if ('text' in m) noteSent('msgtext', m.text.slice(0, 1000), id);
     if (toggle) {
       noteSent('msgon', m.enabled);
       boxRequest.set('msgon', id);
@@ -567,6 +588,7 @@
     awaitSettings();
     if (d.reason === 'sbport-refused') link.portRefused = true;
     if (!link.connected) {
+      restoreUnsentText(new Set(d.notSentIds || []));
       const notSent = (d.notSentIds || []).filter((id) => !probeIds.has(id)).length;
       const onItsWay = !!(d.inFlight && !probeIds.has(d.inFlight.id));
       if (notSent || onItsWay) clickNote = droppedNote(notSent, onItsWay);
@@ -588,7 +610,9 @@
   window.addEventListener('sb:action-error', (e) => {
     const d = e.detail || {};
     endEchoWait(d.id);
-    revertBoxesOf(new Set([d.id])); // a checkbox click Streamer.bot refused did not run (finding 15)
+    const refused = new Set([d.id]);
+    restoreUnsentText(refused);
+    revertBoxesOf(refused);
     if (d.code === 'action-missing') link.missing.add(d.action);
     else link.refused = { action: d.action, error: d.error || '' };
     showBanner();
@@ -602,9 +626,13 @@
     const message = typeof d.message === 'string' ? d.message.trim() : '';
     const code = typeof d.code === 'string' ? d.code.trim() : '';
     link.runError = message ? (code && !message.includes(code) ? `${message} (${code})` : message) : (code || 'no reason given');
-    // A run that threw broadcasts no echo. The requests waiting for one stop waiting
-    // without "did not answer", which would outlive this line and blame the wrong thing.
-    for (const id of [...awaitingEcho.keys()]) if (awaitingEcho.get(id)?.timer) markLate(id);
+    // A broadcast error might belong to another action. Keep each switch's
+    // own deadline, without adding a second warning for the same failure.
+    for (const [id, request] of awaitingEcho) {
+      if (!request.timer) continue;
+      if (pendingBox(id)) request.suppressNoAnswer = true;
+      else markLate(id);
+    }
     showBanner();
   });
   window.addEventListener('ticker:announce', (e) => {
