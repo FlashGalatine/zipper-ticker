@@ -669,6 +669,25 @@ async function testDetection() {
   // Row 8.3 (ZIP-20): Tally's challongeSlug, exported, with its rows (Tally's
   // verify-parse.test.mjs:74-75 and :145-150).
   const chl = await import('./platforms/challonge.js');
+  // A regional prefix always identifies the locale. A two-letter slug
+  // immediately followed by a subpage still identifies the bracket.
+  for (const locale of ['pt_BR', 'pt-BR']) {
+    const base = 'https://club.challonge.com/';
+    const slugs = ['standings', 'participants', 'log', 'discussion', 'stations', 'announcements',
+      'matches', 'groups', 'predictions', 'attachments', 'registrations'];
+    const wrong = slugs.filter(slug => {
+      const url = base + locale + '/' + slug + '/standings';
+      return chl.challonge.parseId(url) !== 'club-' + slug ||
+        chl.deriveModuleUrl(url) !== base + slug + '/module';
+    });
+    check('ZIP-20: ' + locale + ' preserves the community and subpage-like bracket names', !wrong.length, wrong.join(', '));
+    const rejected = ['settings/account', 'module', 'users'].every(path => {
+      const url = base + locale + '/' + path;
+      return chl.challonge.parseId(url) === null && chl.deriveModuleUrl(url, 'fallback') === null;
+    });
+    check('ZIP-20: ' + locale + ' cannot turn a reserved page into a bracket', rejected);
+  }
+
   {
     const rows = [
       ['http://challonge.com:8443/fr/mytourney', 'mytourney'],
@@ -1429,6 +1448,48 @@ async function testChallongeResponses() {
       requests.length === 1 && error?.constructor === Error && error.message === 'Challonge API: ' + reason);
   }
 
+  const empty = await run(JSON.stringify({ tournament: { state: 'pending', participants: [], matches: [] } }));
+  check('ZIP-20: a pending event may have empty participant and match lists',
+    empty.result?.state === 'upcoming' && !empty.result.matches.length && !empty.result.standings.length);
+  for (const [label, patch] of [
+    ['missing participants', { participants: undefined }], ['missing matches', { matches: undefined }],
+    ['malformed participants', { participants: { detail: key } }], ['malformed matches', { matches: { detail: key } }],
+    ['missing participant wrapper', { participants: [...api.tournament.participants, null] }],
+    ['malformed participant', { participants: [{ participant: { id: key } }] }],
+    ['missing match wrapper', { matches: [...api.tournament.matches, { id: 1 }] }],
+    ['invalid match id', { matches: [{ match: { id: {} } }] }],
+    ['malformed match', { matches: [{ match: key }] }],
+  ]) {
+    const result = await run(JSON.stringify({ tournament: { ...api.tournament, state: 'complete', ...patch } }));
+    check('ZIP-20: ' + label + ' cannot become an empty or partial completed event',
+      !result.result && result.requests.length === 1 &&
+      result.error?.message === 'Challonge API: the answer was not the expected shape');
+  }
+
+  for (const [label, entry, expected] of [
+    ['absent', {}, [null, null, 0]],
+    ['unreported left', { scores: [null, 2] }, [null, 2, 0]],
+    ['unreported right', { scores: [2, null] }, [2, null, 0]],
+    ['both unreported', { scores: [null, null] }, [null, null, 0]],
+    ['blank', { scores: ['  ', '2'] }, [null, 2, 0]],
+    ['non-numeric', { scores: [false, 2] }, [null, 2, 0]],
+    ['missing player score', { player1_score: null, player2_score: 2 }, [null, 2, 0]],
+    ['real zero', { scores: [0, 2] }, [0, 2, 2]],
+    ['zero as text', { scores: [2, '0'] }, [2, 0, 1]],
+    ['draw', { scores: [2, 2] }, [2, 2, 0]],
+    ['unconfirmed forfeit', { scores: [-1, 0] }, [-1, 0, 0]],
+    ['declared forfeit', { scores: [-1, 0], winner_id: 2 }, [-1, 0, 2]],
+    ['declared winner with no score', { winner_id: 1 }, [null, null, 1]],
+    ['live', { scores: [null, 1], state: 'open' }, [null, 1, 0]],
+  ]) {
+    const m = { id: 12, state: 'complete', player1: { id: 1, name: 'Alpha' }, player2: { id: 2, name: 'Bravo' }, ...entry };
+    const result = normalizeChallongeStore({ matches_by_round: { 1: [m] } });
+    const row = result.matches[0];
+    const actual = [row.p1.score, row.p2.score, row.winner];
+    check('ZIP-20: ' + label + ' keeps unknown scores and winners distinct from zero',
+      actual.every((v, i) => v === expected[i]) && (expected[2] || !result.standings.length), JSON.stringify(actual));
+  }
+
   const title = 'Local Cup';
   const bracket = { ...store, name: null, tournament: null, extra: 'brace } and \\"quoted\\" text {' };
   const mixed = '<title>' + title + '   - Challonge </title><script>other()</script>' +
@@ -1450,6 +1511,27 @@ async function testChallongeResponses() {
     check('ZIP-20: ' + label + ' gets the embed guidance without page content',
       error?.message.startsWith('Challonge: could not extract TournamentStore') && !error.message.includes(key));
   }
+  const valid = assignment + JSON.stringify(store) + ';';
+  for (const [label, before] of [
+    ['unrelated assignment', '<script>' + assignment + '{}; ' + valid + '</script>'],
+    ['balanced invalid JSON', '<script>' + assignment + '{bad}; ' + valid + '</script>'],
+    ['unclosed object', '<script>' + assignment + '{"missing":true; ' + valid + '</script>'],
+    ['non-object value', '<script>' + assignment + 'null; ' + valid + '</script>'],
+    ['empty round map', script({ matches_by_round: {} }) + embed],
+    ['empty rounds', script({ matches_by_round: { 1: [] } }) + embed],
+    ['non-numeric round', script({ matches_by_round: { current: [{}] } }) + embed],
+    ['malformed round', script({ matches_by_round: { 1: false } }) + embed],
+    ['bad match', script({ matches_by_round: { 1: [null] } }) + embed],
+    ['empty match object', script({ matches_by_round: { 1: [{}] } }) + embed],
+    ['array of rounds', script({ matches_by_round: [[]] }) + embed],
+  ]) {
+    const later = await run(before, 200, false);
+    check('ZIP-20: ' + label + ' cannot mask a later usable store', later.result?.matches.length === 4);
+  }
+  const malformedRounds = await run(script({ matches_by_round: { current: false } }), 200, false);
+  check('ZIP-20: malformed rounds are distinct from a real pending bracket',
+    malformedRounds.error?.message.startsWith('Challonge: could not extract TournamentStore'));
+
   const pending = await run(script({ matches_by_round: {} }), 200, false);
   check('ZIP-20: an identified but empty bracket retains its pending-bracket advice',
     pending.error?.message === 'Challonge: bracket has no matches yet. Check that the bracket has been generated.');
@@ -1468,6 +1550,11 @@ async function testChallongeResponses() {
   check('ZIP-20: scan a large page and its truncated copy without waiting on network or poll timeouts',
     parsed?.name === store.name && parsed?.matches_by_round && absent === null && ms < 1500,
     'extraction took ' + Math.round(ms) + ' ms');
+  const many = '<script>' + (assignment + '{};').repeat(10000) + valid + '</script>';
+  const crowded = extractTournamentStore(many);
+  const unfinished = extractTournamentStore('<script>' + (assignment + '{').repeat(10000) + '</script>');
+  check('ZIP-20: scan many assignments in one pass, including a truncated object',
+    crowded?.matches_by_round && unfinished === null && performance.now() - start < 1500);
 
   // A search that starts over at each opening revisits the same suffix.
   // Interrupt synchronous regressions even when the parser never returns.
@@ -7335,6 +7422,47 @@ async function testConfigSafety() {
     }
     return null;
   };
+
+  // ZIP-20. A later malformed API success must leave the previous result
+  // available both on screen and when rebuilding the strip from memory.
+  {
+    const b = await box(goodCfg({ tournamentUrl: 'https://challonge.com/fixture' }));
+    const mode = join(b.dir, 'mode'), file = join(b.dir, 'answer.json');
+    const marker = 'PRIVATE-CHALLONGE-ANSWER';
+    const tournament = {
+      name: 'Local Cup', state: 'underway',
+      participants: [{ participant: { id: 1, name: 'Alpha' } }, { participant: { id: 2, name: 'Bravo' } }],
+      matches: [{ match: { id: 42, round: 1, state: 'open', player1_id: 1, player2_id: 2, scores_csv: '2-1' } }],
+    };
+    writeFileSync(mode, 'json:' + file);
+    writeFileSync(file, JSON.stringify({ tournament }));
+    const s = await startIn('Challonge response recovery', b, {
+      env: { CHALLONGE_API_KEY: FAKE.challonge, ZIPPER_TEST_FAKE_FETCH_FILE: mode }, preload: [PRELOAD_FAKE_FETCH],
+    });
+    try {
+      const scored = u => u?.matches?.length === 1 && u.matches[0].p1.score === 2 && u.matches[0].p2.score === 1;
+      const first = await s.after('start', '', st => !!st.lastPollAt && !st.lastError);
+      const good = await s.since(s.at, d => isUpdate(d) && scored(d));
+      check('ZIP-20: a valid API response reaches the strip before the bad reply', first?.polling && scored(good));
+      writeFileSync(file, JSON.stringify({ tournament: { ...tournament, state: 'complete', matches: { detail: marker } } }));
+      const at = client.events.length;
+      const failed = await s.after('pollNow', '', st => !!st.lastPollAt && st.lastPollAt !== first?.lastPollAt);
+      const why = 'Challonge API: the answer was not the expected shape';
+      const saved = await savedConfig(b.cfg, c => c.autoStart === true);
+      check('ZIP-20: a malformed completion keeps polling without replacing the strip',
+        failed?.lastError === why && failed.polling && failed.auto.stopped === null && !!failed.nextPollAt &&
+        saved?.autoStart === true && !client.events.slice(at).some(isUpdate));
+      const from = client.events.length;
+      s.cmd('setCapsText', 'Rebuilt');
+      const rebuilt = await s.since(from, d => isUpdate(d) && d.caps?.text === 'Rebuilt');
+      check('ZIP-20: the last good score still rebuilds and the private response stays out of status and logs',
+        scored(rebuilt) && logOf(b).includes(why) &&
+        ![...s.statuses(), logOf(b), s.sc.out, s.sc.err].some(text => text.includes(marker)));
+    } finally {
+      await s.sc.stop();
+      b.remove();
+    }
+  }
 
   // Row 5.1 (ZIP-05): a config.json with a trailing comma is never written over. The
   // sidecar runs on its defaults, saves nothing, and says why in configWarning, with the

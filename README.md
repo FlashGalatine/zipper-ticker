@@ -469,6 +469,13 @@ connection and retry. If Zipper cannot read the public page, check the
 link and confirm that visitors can see the published bracket. If the
 bracket is empty, check that matches have been generated.
 
+A regional prefix such as `pt-BR` or `pt_BR` is skipped even when the
+bracket name is `log` or `standings`. If the API omits a requested list
+or sends malformed entries, Zipper reports an unexpected response shape,
+keeps the last good result and retries while polling is on. On public
+brackets, unreported scores stay blank. A real zero counts. A forfeit
+needs an explicit winner before that player is highlighted.
+
 Zipper follows a site's redirect only on that site: only for a plain read (not
 start.gg's queries), only to an `https://` address on the same host or another
 host of the same platform (such as `www.challonge.com` from `challonge.com`),

@@ -20,10 +20,10 @@
 import { guardedFetch, statusError, BROWSER_USER_AGENT } from './guarded-fetch.js';
 
 const API_BASE = 'https://api.challonge.com/v1';
-const TOURNAMENT_STORE_RE = /window\._initialStoreState\[(?:'TournamentStore'|"TournamentStore")\]\s*=\s*/;
+const STORE_PREFIX = 'window._initialStoreState[';
 
-// The bracket's slug in a challonge.com URL (ZIP-20), copied from Tally
-// (roster/platforms/challonge.js on its main, with RESERVED and SUBPAGES).
+// The bracket's slug in a challonge.com URL (ZIP-20), based on Tally's
+// roster/platforms/challonge.js with a separate rule for regional locales.
 // First path segments that are Challonge's own pages, never a bracket.
 const RESERVED = new Set(['tournaments', 'communities', 'users', 'events', 'teams', 'games', 'search',
   'settings', 'session', 'user_session', 'dashboard', 'about', 'pricing', 'api', 'module']);
@@ -37,7 +37,11 @@ const SUBPAGES = new Set(['standings', 'participants', 'module', 'log', 'discuss
 // ("/fr/mytourney", "/pt_BR/mytourney") is skipped; Challonge's own pages are refused.
 export function challongeSlug(url) {
   const segs = url.pathname.split('/').filter(Boolean);
-  if (segs.length >= 2 && /^[a-z]{2}([_-][a-z]{2})?$/i.test(segs[0]) && !SUBPAGES.has(segs[1].toLowerCase())) segs.shift();
+  if (segs.length >= 2) {
+    const regional = /^[a-z]{2}[_-][a-z]{2}$/i.test(segs[0]);
+    const language = /^[a-z]{2}$/i.test(segs[0]) && !SUBPAGES.has(segs[1].toLowerCase());
+    if (regional || language) segs.shift();
+  }
   const slug = segs[0];
   if (!slug || RESERVED.has(slug.toLowerCase())) return null;
   return slug;
@@ -107,19 +111,30 @@ async function fetchViaApi(tournamentId, apiKey, signal) {
   return normalizeChallongeApi(body);
 }
 
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function validApiEntry(entry, key) {
+  const item = entry?.[key];
+  if (!record(item)) return false;
+  const id = item.id;
+  if (typeof id !== 'number' && !(typeof id === 'string' && /^\d+$/.test(id))) return false;
+  return Number.isSafeInteger(Number(id)) && Number(id) > 0;
+}
+
 // Pure normalizer (fixture-tested by verify.mjs). `body` is the raw
 // /tournaments/<id>.json response: { tournament: { ..., participants, matches } }.
 export function normalizeChallongeApi(body) {
   const t = body?.tournament;
-  if (!t || typeof t !== 'object' || Array.isArray(t)) {
+  // Both lists were explicitly requested. Never let a partial response
+  // replace the last good result or stop polling a supposedly finished event.
+  if (!record(t) ||
+      !Array.isArray(t.participants) || !t.participants.every(e => validApiEntry(e, 'participant')) ||
+      !Array.isArray(t.matches) || !t.matches.every(e => validApiEntry(e, 'match'))) {
     throw new Error('Challonge API: the answer was not the expected shape');
   }
 
   const names = new Map();
   const standings = [];
-  for (const entry of Array.isArray(t.participants) ? t.participants : []) {
-    const p = entry?.participant;
-    if (!p?.id) continue;
+  for (const { participant: p } of t.participants) {
     const name = String(p.display_name || p.name || p.username || '').trim();
     names.set(Number(p.id), name || `#${p.id}`);
     // Group-stage matches reference group_player_ids, not the participant id.
@@ -138,8 +153,7 @@ export function normalizeChallongeApi(body) {
   standings.sort((a, b) => a.placement - b.placement);
   const nameOf = (id) => (id == null ? 'TBD' : (names.get(Number(id)) || 'TBD'));
 
-  const rawMatches = (Array.isArray(t.matches) ? t.matches : [])
-    .map((e) => e?.match).filter(Boolean);
+  const rawMatches = t.matches.map(e => e.match);
   const isDouble = /double/i.test(String(t.tournament_type || ''));
   const rounds = rawMatches.map((m) => Number(m.round) || 0);
   const maxWin = Math.max(0, ...rounds);
@@ -289,7 +303,7 @@ export function normalizeChallongeStore(store, pageTitle = '') {
         if (m?.winner_id != null) {
           if (p1?.id != null && Number(m.winner_id) === Number(p1.id)) winner = 1;
           else if (p2?.id != null && Number(m.winner_id) === Number(p2.id)) winner = 2;
-        } else if (s1 != null && s2 != null && s1 !== s2) {
+        } else if (s1 != null && s2 != null && s1 >= 0 && s2 >= 0 && s1 !== s2) {
           winner = s1 > s2 ? 1 : 2;
         }
       }
@@ -389,6 +403,7 @@ function extractStoreScores(m) {
 }
 
 function numOrNull(v) {
+  if (typeof v !== 'number' && !(typeof v === 'string' && v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -416,48 +431,71 @@ export function deriveModuleUrl(originalUrl, tournamentId) {
   return null;
 }
 
+// A genuine empty bracket gets pending guidance, but must not mask a
+// populated store later on the page. Return null for malformed containers.
+function matchCount(store) {
+  const rounds = store?.matches_by_round;
+  if (!record(rounds)) return null;
+  let count = 0;
+  for (const [key, matches] of Object.entries(rounds)) {
+    if (!Number.isSafeInteger(Number(key)) || String(Number(key)) !== key || !Array.isArray(matches)) return null;
+    if (!matches.every(m => record(m) && (m.id != null || typeof m.state === 'string' ||
+        record(m.player1) || record(m.player2)))) return null;
+    count += matches.length;
+  }
+  return count;
+}
+
 // Scan disjoint scripts. Neither a missing '>' nor a missing closing tag
 // should restart a search over the rest of the page at every '<script'.
 // Only parse the assigned JSON object, never the surrounding JavaScript.
 export function extractTournamentStore(html) {
   const open = /<script(?=[\s/>])/gi;
   const close = /<\/script\s*>/gi;
+  const assignment = /window\._initialStoreState\[(?:'TournamentStore'|"TournamentStore")\]\s*=\s*/g;
+  let empty = null;
   while (open.exec(html)) {
     let pos = open.lastIndex;
     while (pos < html.length && html[pos] !== '>') {
       const c = html[pos++];
       if (c === '"' || c === "'") {
         const end = html.indexOf(c, pos);
-        if (end < 0) return null;
+        if (end < 0) return empty;
         pos = end + 1;
       }
     }
-    if (pos === html.length) return null;
+    if (pos === html.length) return empty;
     const start = pos + 1;
     close.lastIndex = start;
     const end = close.exec(html);
-    if (!end) return null;
+    if (!end) return empty;
     open.lastIndex = close.lastIndex;
 
     const body = html.slice(start, end.index);
-    const marker = TOURNAMENT_STORE_RE.exec(body);
-    if (!marker) continue;
-    const json = consumeJsonObject(body.slice(marker.index + marker[0].length));
-    if (!json) continue;
-    try {
-      const store = JSON.parse(json);
-      if (store.matches_by_round && typeof store.matches_by_round === 'object') return store;
-    } catch { /* try the next script */ }
+    assignment.lastIndex = 0;
+    while (assignment.exec(body)) {
+      const from = assignment.lastIndex;
+      if (body[from] !== '{') continue;
+      // Skip every character examined even if the candidate was malformed.
+      // Markers inside JSON strings do not start another assignment.
+      const until = objectEnd(body, from);
+      assignment.lastIndex = until;
+      if (body[until - 1] !== '}') continue;
+      let store;
+      try { store = JSON.parse(body.slice(from, until)); } catch { continue; }
+      const count = matchCount(store);
+      if (count > 0) return store;
+      if (count === 0) empty ??= store;
+    }
   }
-  return null;
+  return empty;
 }
 
-// Walk balanced braces, respecting strings and escapes, to find the end of
-// the `{...}` JSON object that begins at position 0.
-function consumeJsonObject(s) {
-  if (s[0] !== '{') return null;
+// Return the first unconsumed offset. A new assignment outside a string
+// cannot be part of a JSON object, so resume there after an unclosed one.
+function objectEnd(s, start) {
   let depth = 0, inStr = false, esc = false;
-  for (let i = 0; i < s.length; i++) {
+  for (let i = start; i < s.length; i++) {
     const c = s[i];
     if (inStr) {
       if (esc) { esc = false; continue; }
@@ -465,12 +503,13 @@ function consumeJsonObject(s) {
       if (c === '"') inStr = false;
       continue;
     }
+    if (c === 'w' && s.startsWith(STORE_PREFIX, i)) return i;
     if (c === '"') { inStr = true; continue; }
     if (c === '{') depth++;
     else if (c === '}') {
       depth--;
-      if (depth === 0) return s.slice(0, i + 1);
+      if (depth === 0) return i + 1;
     }
   }
-  return null;
+  return s.length;
 }
