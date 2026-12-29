@@ -1856,8 +1856,8 @@ function createSendQueue({ send, isOpen, nextId, onReply, setTimeout, clearTimeo
 // Which broadcast is a job's own, from what the C# actions already echo (no re-paste): a
 // push by its payload's generatedAt (each is a unique millisecond, see stampNow); a status
 // by the seq inside its value (Ticker Command passes the value through as it is); an
-// announcement by its kind and its text, trimmed (the C# trims its arguments). A page's
-// connect-sync, its commands and a Twitch announcement do not match.
+// untagged milestone by its kind, text and duration. A tagged dock send with
+// the same wording cannot release this queue.
 // The stamp is compared as a time, never as text: Streamer.bot's WebsocketBroadcastJson
 // parses the payload with Newtonsoft's default date handling and writes it out again, so a
 // date-shaped string can come back in another form (measured on 1.0.7 for Greenroom:
@@ -1873,9 +1873,10 @@ function statusMatch(seq) {
     try { return JSON.parse(d.value)?.seq === seq; } catch { return false; }
   };
 }
-function announceMatch(kind, text) {
+function announceMatch(kind, text, duration) {
   const want = String(text).trim();
-  return (d) => d.type === 'ticker:announce' && d.kind === kind && typeof d.text === 'string' && d.text.trim() === want;
+  return (d) => d.type === 'ticker:announce' && d.kind === kind && d.text === want
+    && d.duration === duration && d.zipperSendId === undefined;
 }
 // ── send queue: END ──
 
@@ -2030,7 +2031,8 @@ function payOwedPush() {
 
 // A milestone announcement. Resolves with the send's outcome (see the send queue).
 function announce(text) {
-  return sendJob('Ticker Announce', 'announce', { kind: 'milestone', text, duration: '10' }, announceMatch('milestone', text));
+  const args = { kind: 'milestone', text, duration: '10' };
+  return sendJob('Ticker Announce', 'announce', args, announceMatch(args.kind, args.text, Number(args.duration)));
 }
 
 // ticker:status is ephemeral (never persisted) — it rides the "Ticker Command"

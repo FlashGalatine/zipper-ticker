@@ -129,6 +129,12 @@
     { "name": "the action throws (reading rawInput made to fail): ticker:error with code exception and a fixed text, nothing relayed", "throw": "rawInput", "args": { "command": "status" }, "relay": null }
   ],
   "announce": [
+    { "name": "ZIP-27 dock ID survives trimming and duration clamping", "args": { "text": " \u0085Finals\u0085", "kind": " raid ", "duration": "+46", "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" }, "announce": { "kind": "raid", "text": "Finals", "duration": 30, "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" } },
+    { "name": "ZIP-27 duration defaults on overflow and FEFF stays in the text", "args": { "text": "\ufeffFinals", "duration": "2147483648", "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" }, "announce": { "kind": "custom", "text": "\ufeffFinals", "duration": 8, "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" } },
+    { "name": "ZIP-27 an invalid send ID is omitted", "args": { "text": "x", "zipperSendId": "not-a-dock\"\\\nid" }, "announce": { "kind": "custom", "text": "x", "duration": 8 } },
+    { "name": "ZIP-27 a long send ID is omitted", "args": { "text": "x", "zipperSendId": "32ec0973aa114a4aa870314a0eab0131f" }, "announce": { "kind": "custom", "text": "x", "duration": 8 } },
+    { "name": "ZIP-27 a composed raid never confirms a dock send", "args": { "user": "River", "viewers": "2", "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" }, "announce": { "kind": "raid", "text": "River is raiding with 2 viewers!", "duration": 8 } },
+    { "name": "ZIP-27 reading a send ID threw, error has no argument values", "args": { "text": "test", "zipperSendId": "32ec0973aa114a4aa870314a0eab0131" }, "throw": "zipperSendId", "announce": null },
     { "name": "an explicit kind, text and duration", "args": { "kind": "sub", "text": "Flash just subscribed!", "duration": "5" }, "announce": { "kind": "sub", "text": "Flash just subscribed!", "duration": 5 } },
     { "name": "the text is trimmed; no kind is custom; no duration is 8", "args": { "text": "  Hello  " }, "announce": { "kind": "custom", "text": "Hello", "duration": 8 } },
     { "name": "a kind of one space is custom", "args": { "text": "x", "kind": " " }, "announce": { "kind": "custom", "text": "x", "duration": 8 } },

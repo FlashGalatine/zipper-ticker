@@ -10,6 +10,25 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.55] — 2026-12-29
+
+**Deploy from 1.0.53** by backing up the current configuration, stored
+payload and actions, then stopping the sidecar. Update the manifests,
+`zipper-sidecar.mjs` and `zipper-shared` together. Re-paste and compile
+only `actions/ticker-announce.cs` for this change. Keep the blocking queue
+and existing triggers. Restart one sidecar and reload all docks. Earlier
+installs also need the applicable upgrade steps below.
+
+### Fixed
+
+- Only the matching send can clear an unchanged announcement draft. Each
+  send gets its own ID. A different kind or duration can be sent immediately,
+  and a late reply leaves edits and retries alone (ZIP-27).
+- The dock and transport agree on the action's text trimming and numeric
+  duration. A tagged reply cannot release the sidecar's milestone queue.
+  Older alerts still display. The dock warns about a matching untagged alert
+  so the operator can check the strip before retrying.
+
 ## [1.0.53] — 2026-12-29
 
 **Deploy from 1.0.51** by stopping the old sidecar and updating
@@ -876,7 +895,8 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...main
+[1.0.55]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...v1.0.55
 [1.0.53]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...v1.0.53
 [1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51
 [1.0.36]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.34...v1.0.36

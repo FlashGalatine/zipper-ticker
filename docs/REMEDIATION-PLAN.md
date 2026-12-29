@@ -2,7 +2,7 @@
 
 Reviewed 28 December 2026 against [main at fd810a0](https://github.com/FlashGalatine/zipper-ticker/commit/fd810a0c4e2fcb6331ea31117ad7a0753b1025b4). Its files match [v1.0.36](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.36). This plan records the review and proposes Sprints 13–19. It changes no installed software.
 
-**Progress on 29 December.** The WebSocket update, NFC ticker port and dock settings fix are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The running installations still need a separate handoff. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
+**Progress on 29 December.** The WebSocket update, NFC ticker port, dock settings and announcement fixes are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The running installations still need a separate handoff. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
 
 ## What shipped since November
 
@@ -61,7 +61,7 @@ After reconnect, the page sent a previous limit of 42 before a new status carryi
 
 Send `Finals` as an eight-second raid and withhold its broadcast. A milestone with the same text cleared the box. So did a twelve-second raid. Different text and a newer edit survived. Changing only the kind and clicking Send again while the first request was pending produced no second request.
 
-The dock matches text alone. [The transport](../zipper-shared/panel-core.js) also checks kind. [The renderer](../overlay/ticker.js) compares the displayed pill, text and duration. Keep the existing rule that an announcement clears a general error banner separate from the decision to clear a draft.
+At the audited baseline the dock matched text alone. [The transport](../zipper-shared/panel-core.js) also checked kind. [The renderer](../overlay/ticker.js) compares the displayed pill, text and duration. Keep the existing rule that an announcement clears a general error banner separate from the decision to clear a draft.
 
 ### ZIP-28 · The two Streamer.bot installations contain different generations of actions
 
@@ -127,7 +127,9 @@ The browser regression covers cold and malformed status, delayed replies after r
 
 ### Sprint 16 · Match announcement replies to their sends
 
-Address ZIP-27. Agree on text trimming, kind and duration across the dock, transport and [Ticker Announce](../actions/ticker-announce.cs). Test two senders, a changed kind or duration, identical double clicks, a new edit, delayed or missing replies, exceptions and reconnects. Only the matching send may clear an unchanged draft. Keep the established banner behavior. If identical simultaneous sends require an echoed ID, support existing untagged actions during migration and document any re-paste.
+The ZIP-27 fix matches each tagged send by ID, kind, text and duration. The control page and transport share the normalization used to compare replies from [Ticker Announce](../actions/ticker-announce.cs). Other senders can still display alerts and clear the general error banner. They cannot clear the current draft.
+
+The regression cases cover two docks with identical text, duplicate clicks, changes to kind or duration, editing and undoing, late replies, retries, exceptions, disconnects and older untagged sends. Install the matched sidecar and shared files. Re-paste Ticker Announce and reload the docks together as described in [Setup](../README.md#setup).
 
 ### Sprint 17 · Verify ownership and both installations
 

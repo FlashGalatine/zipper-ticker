@@ -738,8 +738,8 @@ try {
   // S2: this page has the current panel-core.js, which sets the marker, so the banner does
   // not say an older copy is loaded.
   const coreNow = await page.evaluate(() => ({ api: window.__ZIPPER_PANEL_CORE?.api ?? null, sb: document.getElementById('sb-note').textContent }));
-  check('control (S2): with the current panel-core.js (it sets __ZIPPER_PANEL_CORE to { api: 2 }) the banner does not say an older copy is loaded',
-    coreNow.api === 2 && !coreNow.sb.includes('older copy of panel-core.js'), JSON.stringify(coreNow));
+  check('control (S2): with the current panel-core.js (it sets __ZIPPER_PANEL_CORE to API 3) the banner does not say an older copy is loaded',
+    coreNow.api === 3 && !coreNow.sb.includes('older copy of panel-core.js'), JSON.stringify(coreNow));
   await page.screenshot({ path: resolve(__dirname, 'control-render.png') });
 
   // The status line shows the sidecar's commandNotice (an unknown or refused command),
@@ -1102,6 +1102,171 @@ try {
         await page.isChecked('#autosched') && await page.locator('#autosched.dirty').count() === 1);
       await status();
     } finally { await closePage(p); }
+  }
+
+  // ZIP-27: hold only the two docks' announcement requests. Let the real
+  // mock run each one, on demand and in any order, on the shared bus. The
+  // regular suite also runs the complete click -> socket -> mock path.
+  {
+    const docks = [];
+    const openDock = async (label) => {
+      const p = await openPage(label, { width: 700, height: 900 }, controlUrl, { init: noProbeInterval });
+      docks.push(p);
+      const { page } = p;
+      await page.waitForSelector('body:not(.offline)');
+      await page.evaluate(() => {
+        const original = window.__ZIPPER_DO_ACTION;
+        window.captured = [];
+        window.received = [];
+        window.addEventListener('ticker:announce', (e) => window.received.push(e.detail));
+        window.__ZIPPER_DO_ACTION = (action, args) => {
+          if (action !== 'Ticker Announce') return original(action, args);
+          const id = 'pending-' + window.captured.push(args);
+          queueMicrotask(() => window.dispatchEvent(new CustomEvent('sb:action-queued', { detail: { id, action } })));
+          return id;
+        };
+      });
+      return page;
+    };
+    const sendAnn = async (page, text, kind = 'raid', seconds = '8', clicks = 1) => {
+      if (text != null) {
+        await page.fill('#ann-text', text);
+        await page.selectOption('#ann-kind', kind);
+        await page.fill('#ann-dur', seconds);
+      }
+      return page.evaluate((n) => {
+        const start = window.captured.length;
+        for (let i = 0; i < n; i++) document.getElementById('btn-announce').click();
+        return window.captured.slice(start);
+      }, clicks);
+    };
+    let seen = 0;
+    const replay = async (args) => {
+      if (!args) return false;
+      await doAction('Ticker Announce', args);
+      ++seen;
+      await Promise.all(docks.map(({ page }) => page.waitForFunction((n) => window.received.length >= n, seen, { timeout: 4000 })));
+      return true;
+    };
+    const draft = (page) => page.inputValue('#ann-text');
+    try {
+      const a = await openDock('sending dock A');
+      const b = await openDock('sending dock B');
+      const [one, two] = await Promise.all([sendAnn(a, 'Finals', 'raid', '8', 2), sendAnn(b, 'Finals')]);
+      const first = one[0], other = two[0];
+      const validId = (x) => /^[a-f0-9]{32}$/.test(x?.zipperSendId);
+      check('ZIP-27: double click is one send, simultaneous identical sends on two docks have different IDs',
+        one.length === 1 && two.length === 1 && validId(first) && validId(other) && first.zipperSendId !== other.zipperSendId);
+      await replay({ ...first, kind: 'milestone' });
+      const wrongKind = await draft(a);
+      await replay({ ...first, duration: '12' });
+      const wrongTime = await draft(a);
+      await replay({ ...first, text: 'Other' });
+      check('ZIP-27: wrong kind, duration and text fail even with the correct ID',
+        wrongKind === 'Finals' && wrongTime === 'Finals' && await draft(a) === 'Finals');
+      await replay(other);
+      const afterOther = [await draft(a), await draft(b)];
+      await replay(first);
+      check('ZIP-27: the first reply clears only its own dock', afterOther[0] === 'Finals' && afterOther[1] === '' && await draft(a) === '', JSON.stringify(afterOther));
+
+      const [oldKind] = await sendAnn(a, 'Same title', 'custom');
+      await a.selectOption('#ann-kind', 'raid');
+      const [oldDuration] = await sendAnn(a, null);
+      await a.fill('#ann-dur', '12');
+      const [current] = await sendAnn(a, null);
+      await replay(oldKind);
+      await replay(oldDuration);
+      const kept = await draft(a);
+      await replay(current);
+      check('ZIP-27: a changed kind or duration can be sent immediately, earlier replies do not clear it',
+        !!oldKind && !!oldDuration && !!current && kept === 'Same title' && await draft(a) === '');
+
+      const [edited] = await sendAnn(a, 'Still typing');
+      await a.fill('#ann-text', 'Other draft');
+      await a.fill('#ann-text', 'Still typing');
+      await replay(edited);
+      check('ZIP-27: an edit and undo after Send is still a newer draft', await draft(a) === 'Still typing');
+      const [clamped] = await sendAnn(a, 'Long raid', 'raid', '80');
+      await a.fill('#ann-dur', '30');
+      await replay(clamped);
+      check('ZIP-27: even an edit that normalizes to the same duration survives', await draft(a) === 'Long raid');
+      const [trimmed] = await sendAnn(a, '\u0085\ufeffTrim\u0085', 'raid', '7.5');
+      await replay(trimmed);
+      const shown = await a.evaluate(() => window.received.at(-1));
+      check('ZIP-27: C# trim retains FEFF, the fractional duration defaults to eight and the actual reply clears',
+        shown?.text === '\ufeffTrim' && shown.duration === 8 && await draft(a) === '', JSON.stringify(shown));
+
+      const [legacy] = await sendAnn(a, 'Old action');
+      await replay({ ...legacy, zipperSendId: undefined });
+      const notice = await a.waitForFunction(() => /untagged/i.test(document.getElementById('ann-note')?.textContent || ''), null, { timeout: 3500 }).then(() => true, () => false);
+      check('ZIP-27: an old untagged reply still displays, retains the draft, and explains why',
+        notice && await draft(a) === 'Old action' && !/did not answer/.test(await a.textContent('#sb-note')));
+      const [legacyRetry] = await sendAnn(a, null);
+      const retryExpired = await a.waitForFunction(() => /Ticker Announce did not answer/.test(document.getElementById('sb-note').textContent),
+        null, { timeout: 4000 }).then(() => true, () => false);
+      if (legacyRetry) await replay({ ...legacyRetry, zipperSendId: undefined });
+      check('ZIP-27: a delayed untagged reply after a second timeout warns about the current retry',
+        !!legacyRetry && retryExpired && /untagged/i.test(await a.textContent('#ann-note')) && await draft(a) === 'Old action');
+      await replay(legacy);
+      const keptRetry = await draft(a);
+      await replay(legacyRetry);
+      check('ZIP-27: only the latest matching late reply can settle that unedited draft', keptRetry === 'Old action' && await draft(a) === '');
+
+      const [late] = await sendAnn(a, 'Try again');
+      const expired = await a.waitForFunction(() => /Ticker Announce did not answer/.test(document.getElementById('sb-note').textContent), null, { timeout: 4000 }).then(() => true, () => false);
+      const [retry] = await sendAnn(a, null);
+      await replay(late);
+      const afterLate = await draft(a);
+      await replay(retry);
+      check('ZIP-27: a timeout allows retry and the original ID cannot settle it',
+        expired && !!retry && late?.zipperSendId !== retry?.zipperSendId && afterLate === 'Try again' && await draft(a) === '');
+
+      const [before] = await sendAnn(a, 'Reconnected');
+      await a.evaluate(() => fetch('/mock/kick'));
+      await a.waitForSelector('body.offline', { timeout: 3000 });
+      await Promise.all(docks.map(({ page }) => page.waitForSelector('body:not(.offline)', { timeout: 12000 })));
+      const [after] = await sendAnn(a, null);
+      await replay(before);
+      const survivor = await draft(a);
+      await replay(after);
+      check('ZIP-27: a pre-disconnect echo cannot consume the post-reconnect send',
+        !!after && survivor === 'Reconnected' && await draft(a) === '');
+
+      // A different run can fail while this page awaits its own announcement.
+      // Show the error but keep the double-click guard until the original deadline.
+      const [pending] = await sendAnn(a, 'Already queued');
+      const between = await a.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('ticker:error', {
+          detail: { action: 'Ticker Push', code: 'bad-payload', message: 'Unrelated push failed' },
+        }));
+        const count = window.captured.length;
+        document.getElementById('btn-announce').click();
+        return { extra: window.captured.length - count, banner: document.getElementById('sb-note').textContent };
+      });
+      await replay(pending);
+      check('ZIP-27: an unrelated action error shows its banner without allowing a duplicate or stealing the original echo',
+        /Unrelated push failed/.test(between.banner) && between.extra === 0 && await draft(a) === ''
+        && await a.textContent('#sb-note') === '', JSON.stringify(between));
+
+      // Simulate the previous API surface on a disposable dock. It can send
+      // arguments but has no shared normalization function.
+      await b.evaluate(() => { window.__ZIPPER_PANEL_CORE = Object.freeze({ api: 2 }); });
+      const [blank] = await sendAnn(b, 'Default time', 'raid', '');
+      await replay(blank);
+      const blankDraft = await draft(b);
+      const [short] = await sendAnn(b, 'Short time', 'raid', '-1');
+      await replay(short);
+      const shortDraft = await draft(b);
+      const [fraction] = await sendAnn(b, 'Fraction', 'raid', '7.5');
+      await replay(fraction);
+      check('ZIP-27: a dock with the cached API 2 client recognizes blank, clamped and fractional seconds',
+        !!blank && !!short && !!fraction && !blankDraft && !shortDraft && await draft(b) === '');
+      const [cached] = await sendAnn(b, '\ufeffFinals\u0085', 'raid', '8');
+      await replay(cached);
+      const wire = await b.evaluate(() => window.received.at(-1));
+      check('ZIP-27: cached client trims U+0085, keeps FEFF and clears only its own matching draft',
+        cached?.text === '\ufeffFinals' && wire?.text === cached.text && await draft(b) === '', JSON.stringify(wire));
+    } finally { for (const p of docks) await closePage(p); }
   }
 
   // Edits kept (ZIP-03, row 6.1): a field is dirty from its first input until a status

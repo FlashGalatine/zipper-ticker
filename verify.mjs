@@ -1681,7 +1681,7 @@ async function testSidecarBlocks() {
       const announce = (kind, text) => ({ type: 'ticker:announce', kind, text, duration: 10 });
       const push = (e, stamp) => out(e.q.enqueue({ name: 'Ticker Push', kind: 'push', args: { tickerPayload: stamp }, match: pushMatch(stampOf(stamp)) }));
       const stat = (e, seq) => out(e.q.enqueue({ name: 'Ticker Command', kind: 'status', args: { command: '__status', value: String(seq) }, match: statusMatch(seq) }));
-      const ann = (e, text) => out(e.q.enqueue({ name: 'Ticker Announce', kind: 'announce', args: { kind: 'milestone', text }, match: announceMatch('milestone', text) }));
+      const ann = (e, text) => out(e.q.enqueue({ name: 'Ticker Announce', kind: 'announce', args: { kind: 'milestone', text, duration: '10' }, match: announceMatch('milestone', text, 10) }));
 
       {
         const e = fake();
@@ -1951,11 +1951,13 @@ async function testSidecarBlocks() {
         const an = ann(n, '50 subs — thank you!');
         await turn();
         n.q.reply(ok(n.sent[0]));
-        for (const d of [announce('sub', '50 subs — thank you!'), announce('milestone', '25 subs — thank you!'), status(1)]) n.q.broadcast(d);
+        const valid = announce('milestone', '50 subs — thank you!');
+        for (const d of [announce('sub', valid.text), announce('milestone', '25 subs — thank you!'), status(1),
+          { ...valid, duration: 8 }, { ...valid, zipperSendId: 'a'.repeat(32) }]) n.q.broadcast(d);
         await turn();
         const annHeld = an.v === null;
         n.q.broadcast(announce('milestone', '50 subs — thank you!')); await turn();
-        check('send queue: only the job\'s own broadcast releases it (a push by its generatedAt, a status by the seq in its value, an announcement by kind and text); a page\'s connect-sync, a page\'s command, another status and a Twitch announcement do not',
+        check('send queue: only the job\'s own broadcast releases it (a push by its generatedAt, a status by the seq in its value, an untagged milestone by kind, text and duration); a page\'s connect-sync, a page\'s command, another status and a Twitch announcement do not',
           stillHeld && a.v === 'queued' && statusHeld && st.v === 'queued' && annHeld && an.v === 'queued',
           JSON.stringify({ stillHeld, push: a.v, statusHeld, status: st.v, annHeld, announce: an.v }));
       }
@@ -2344,8 +2346,8 @@ function testPanelCoreVm() {
       JSON.stringify({ plain: plain.sockets[0]?.url ?? null, flags: [plain.ctx.__ZIPPER_SB_PORT_REFUSED, accept.ctx.__ZIPPER_SB_PORT_REFUSED], events: plain.evs('sb:connection') }));
     // S2: the marker a page reads to know it has this panel-core, not an older copy.
     const marker = plain.ctx.__ZIPPER_PANEL_CORE;
-    check('panel-core (S2): it sets window.__ZIPPER_PANEL_CORE to { api: 2 }, frozen, so a page can tell it from the copy before it (which set none)',
-      marker?.api === 2 && Object.isFrozen(marker), JSON.stringify(marker ?? null));
+    check('panel-core (S2): it sets window.__ZIPPER_PANEL_CORE to the frozen API 3 with its announcement normalizer, so a page can tell it from the copy before it (which set none)',
+      marker?.api === 3 && typeof marker.announcement === 'function' && Object.isFrozen(marker), JSON.stringify(marker ?? null));
   });
 
   // When the refused event comes (the panel-core header): on a page still being parsed,
@@ -2544,9 +2546,52 @@ function testPanelCoreVm() {
     s.broadcast({ type: 'ticker:announce', kind: 'custom', text: 'Hello there', duration: 5 });
     const afterOtherKind = sent('second');
     s.broadcast({ type: 'ticker:announce', kind: 'raid', text: 'Hello there', duration: 8 });
+    const afterOtherDuration = sent('second');
+    s.broadcast({ type: 'ticker:announce', kind: 'raid', text: 'Hello there', duration: 5 });
     const afterEcho = sent('second');
-    check('panel-core send queue (decision 13): a Ticker Announce is released by its echo, the same kind and the trimmed text (whatever the duration, which the action clamps); another text or kind does not release it',
-      !!ann && !afterOtherText && !afterOtherKind && afterEcho, JSON.stringify({ afterOtherText, afterOtherKind, afterEcho }));
+    check('ZIP-27: an untagged request needs the same kind, trimmed text and normalized duration',
+      !!ann && !afterOtherText && !afterOtherKind && !afterOtherDuration && afterEcho,
+      JSON.stringify({ afterOtherText, afterOtherKind, afterOtherDuration, afterEcho }));
+  });
+  // ZIP-27. Use the C# and mock action table as the transport's expected wire
+  // replies too. Explicit texts only — trigger composition is the action's job.
+  vmCase(() => {
+    const rows = loadTickerCases().rows.filter((r) => r.action === 'Ticker Announce' && !r.throw
+      && r.args.text && r.args.text.trim() && r.broadcast && JSON.parse(r.broadcast).type === 'ticker:announce');
+    const wrong = [];
+    for (const r of rows) {
+      const { p, s, sent } = connected();
+      const id = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', r.args);
+      p.ctx.__ZIPPER_SEND_COMMAND('second', 'B');
+      s.deliver({ id, status: 'ok' });
+      const expected = JSON.parse(r.broadcast);
+      s.broadcast({ ...expected, duration: String(expected.duration) });
+      s.broadcast({ ...expected, duration: expected.duration === 30 ? 29 : 30 });
+      if (expected.zipperSendId) s.broadcast({ ...expected, zipperSendId: undefined });
+      s.broadcast({ ...expected, zipperSendId: 'a'.repeat(32) });
+      if (sent('second')) wrong.push('early: ' + r.name);
+      s.broadcast(expected);
+      if (!sent('second')) wrong.push('missed: ' + r.name);
+    }
+    check('ZIP-27: transport waits for C# kind, text, numeric duration and send ID on every explicit table announcement',
+      rows.length >= 25 && !wrong.length, JSON.stringify({ rows: rows.length, wrong }));
+  });
+  vmCase(() => {
+    const { p, s, sent } = connected();
+    const message = { text: 'Finals', kind: 'raid', duration: 8 };
+    const old = { ...message, zipperSendId: '1'.repeat(32) };
+    const fresh = { ...message, zipperSendId: '2'.repeat(32) };
+    const first = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', old);
+    const second = p.ctx.__ZIPPER_DO_ACTION('Ticker Announce', fresh);
+    p.ctx.__ZIPPER_SEND_COMMAND('third', 'C');
+    s.deliver({ id: first, status: 'ok' });
+    p.advance(800);
+    s.deliver({ id: second, status: 'ok' });
+    s.broadcast({ type: 'ticker:announce', ...old });
+    s.broadcast({ type: 'ticker:announce', ...message });
+    const held = !sent('third');
+    s.broadcast({ type: 'ticker:announce', ...fresh });
+    check('ZIP-27: a late reply and an untagged lookalike cannot release the retried send', held && sent('third'));
   });
   // The text is trimmed as the C# trims it (String.Trim), not as JavaScript's trim():
   // .NET takes U+0085 (next line), which trim() leaves, and keeps U+FEFF, which trim()
@@ -9343,7 +9388,7 @@ function testDocsSweep() {
     const queueMax = first(/const ANNOUNCE_QUEUE_MAX = (\d+);/, tickerJs);
     const textMax = first(/text: a\.text\.trim\(\)\.slice\(0, (\d+)\)/, tickerJs);
     const seTexts = [...between(sidecar, 'const SE_METRICS = {', '\n};').matchAll(/text: \(n\) => `([^`]*)`/g)].map((m) => m[1].replace('${n}', 'N'));
-    const duration = first(/sendJob\('Ticker Announce', 'announce', \{ kind: 'milestone', text, duration: '(\d+)' \}/, sidecar);
+    const duration = first(/const args = \{ kind: 'milestone', text, duration: '(\d+)' \};/, sidecar);
     const argNames = [...csCode('ticker-announce.cs').matchAll(/\bArg\("(\w+)"\)/g)].map((m) => m[1]);
     const st = /clampInt\(f\.status, (\d+), (\d+), (\d+)\)/.exec(sidecar) || [];
     const err = between(protocol, '## ticker:error', '## Test hook');
