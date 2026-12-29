@@ -2,7 +2,7 @@
 
 Reviewed 28 December 2026 against [main at fd810a0](https://github.com/FlashGalatine/zipper-ticker/commit/fd810a0c4e2fcb6331ea31117ad7a0753b1025b4). Its files match [v1.0.36](https://github.com/FlashGalatine/zipper-ticker/tree/v1.0.36). This plan records the review and proposes Sprints 13–19. It changes no installed software.
 
-**Progress on 29 December.** The WebSocket update, NFC ticker port, dock settings and announcement fixes are ready for review. The operator approved the ticker in OBS and kept the 20-second fade threshold. The running installations still need a separate handoff. Check scores on the actual browser source and use the [current actions](../actions) when setting up a profile.
+**Progress on 29 December.** The operator approved the NFC ticker in OBS with the 20-second fade threshold. The original Sprint 17 release was installed off air for both profiles with automatic launch and separate tournament data. The subsequent dock and final-result recovery fixes have been tested with local substitutes. They need a separate deployment. Use the [current actions](../actions) when setting up a profile.
 
 ## What shipped since November
 
@@ -103,8 +103,8 @@ Sprints 13 and 14 are independent. Start the local fixes without waiting for a p
 | --- | --- | --- |
 | Before the next ticker deployment | Ready | 13 · dependency, 14 · StreamKit page and setup files |
 | Before relying on dock edits | Ready | 15 · saved settings, 16 · announcement drafts |
-| Before switching profiles | Confirm intended sharing and startup | 17 · installation and handoff |
-| Separate adapter work | URL review can proceed. Standings need recordings. | 18 · PR #10, 19 · tournament formats |
+| Before switching profiles | Approved automatic launch and separate data | 17 · installation and handoff |
+| Separate adapter work | Review #10 separately. Sprint 19 is deferred. | 18 · PR #10, 19 · tournament formats |
 
 ### Sprint 13 · Update the WebSocket dependency in Zipper
 
@@ -133,7 +133,9 @@ The regression cases cover two docks with identical text, duplicate clicks, chan
 
 ### Sprint 17 · Verify ownership and both installations
 
-Address ZIP-28 and ZIP-29. Before deployment, confirm whether settings should follow the operator or belong to each profile, and which profiles should auto-start. A shared configuration needs an explicit handoff. Separate configurations need independent files, logs and startup selection. Test both directions with different synthetic labels, including a surviving process, an unavailable bot and a bot with a previously stored payload. A later profile decision need not delay adapter review.
+**Decision on 29 December.** Auto-start the sidecar in both installations. Use separate release folders, settings, logs, stored replays and guard ports. Both bots still take turns on the same local servers. The [profile setup](../README.md#switching-profiles) checks the exact Streamer.bot name on every connection, including reconnects. A sidecar that reaches the other bot exits before it can send status or a replay. No optional triggers or chat permissions change.
+
+**Review follow-up.** A refused or disconnected final push keeps a separate recovery flag across a handoff. A matching bot retries the fetch until it succeeds, then stops polling even if automatic scheduling has been turned off. Queueing the result clears recovery. Stop and changing the tournament cancel it.
 
 Back up each profile's actions, triggers, permissions, queues, mappings, config and stored payload. Work on one approved profile at a time off stream. Confirm which process owns the bot endpoint, since these profiles have matching action IDs. Keep the existing command restrictions and leave optional triggers unchanged. Compile only the actions that need updating, preserving launcher paths and references. Place the three bus actions on one dedicated blocking queue per profile. Keep the launcher outside it. Verify one process, startup, command echo, fresh status, push, reload, message and announcement. Complete the clean-folder [setup walk](../README.md#setup) and record what was synthetic. Roll back the affected profile and verify its previous payload if identity, data or queue checks fail.
 

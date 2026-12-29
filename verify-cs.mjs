@@ -159,11 +159,14 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
   check('ticker-sidecar-start.cs: the line after a launch that answers says only that the sidecar started and holds its guard port, not that it loaded its config or reached Streamer.bot',
     /LogInfo\([^;]*guard port[^;]*not[^;]*config[^;]*Streamer\.bot/.test(after), after.slice(0, 900));
   // The order of the three steps (review of Sprint 9): the probe for a running sidecar, then
-  // the BUNDLE check, then the launch. The checks above find each anywhere in the code.
+  // the BUNDLE check, then profile compatibility for pinned launches, then the launch.
   const at = (s) => code.indexOf(s);
-  check('ticker-sidecar-start.cs: the steps come in order: the probe for a sidecar already running, then the check that BUNDLE holds zipper-sidecar.mjs, then the launch',
+  const profileCheck = at('File.Exists(Path.Combine(BUNDLE, "zipper-profile.json"))');
+  const capability = at('File.ReadAllText(');
+  check('ticker-sidecar-start.cs: the steps come in order: the probe for a sidecar already running, then the check that BUNDLE holds zipper-sidecar.mjs, then profile compatibility, then the launch',
     at('if (PortOpen(GUARD_PORT))') >= 0 && at('if (PortOpen(GUARD_PORT))') < at('File.Exists(') && at('File.Exists(') < at('Process.Start(')
-      && code.split('Process.Start(').length === 2 && code.split('File.Exists(').length === 2,
+      && at('File.Exists(') < profileCheck && profileCheck < capability && capability < at('Process.Start(')
+      && code.split('Process.Start(').length === 2 && code.split('File.Exists(').length === 3,
     JSON.stringify({ probe: at('if (PortOpen(GUARD_PORT))'), exists: at('File.Exists('), start: at('Process.Start(') }));
   // The wait after the launch is LAUNCH_WAIT_MS on the clock, and every text that names it
   // gives the same figure.
@@ -194,6 +197,7 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
   const declPort = 'const int GUARD_PORT = 7496;';
   const count = (s, part) => s.split(part).length - 1;
   const copyText = launcherSource
+    .replace('static readonly bool REQUIRE_PROFILE = false;', 'static bool REQUIRE_PROFILE { get { return File.Exists(Path.Combine(BUNDLE, "pinned")); } }')
     .replace(declBundle, 'static string BUNDLE { get { return LauncherHarness.Bundle; } }')
     .replace(declPort, 'static int GUARD_PORT { get { return LauncherHarness.Port; } }');
   const copyCode = copyText.replace(/^\s*\/\/.*$/gm, '').replace(/\/\/.*$/gm, '');
@@ -230,6 +234,7 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
         "import { createServer } from 'node:net';",
         "process.on('exit', () => { try { writeFileSync(new URL('./ended.txt', import.meta.url), 'ended'); } catch {} });",
         "writeFileSync(new URL('./started.txt', import.meta.url), String(process.pid));",
+        "writeFileSync(new URL('./args.json', import.meta.url), JSON.stringify(process.argv.slice(2)));",
         bindPort ? `setTimeout(() => { const s = createServer((c) => { c.destroy(); setTimeout(() => process.exit(0), 100); }); s.on('error', () => process.exit(1)); s.listen(${bindPort}, '127.0.0.1'); }, 400);` : 'process.exit(0);',
         'setTimeout(() => process.exit(0), 4000);',
         '',
@@ -269,7 +274,8 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
     check('Ticker Sidecar Start, run: a port that already answers starts nothing (true, at once), and the line says it is most likely a sidecar already running, else another program, and how to move the port (ZIPPER_GUARD_PORT and GUARD_PORT)',
       !FORBIDDEN.has(port) && r.ret === true && r.info === 1 && r.warn === 0 && r.ms < 1500 && !started(dir)
         && /^\[Ticker Sidecar Start\] port \d+ already answers, most likely a Zipper sidecar that is already running, so none was started\./.test(r.infos?.[0] || '')
-        && /another program holds that port/.test(r.infos?.[0] || '') && /ZIPPER_GUARD_PORT/.test(r.infos?.[0] || '') && /GUARD_PORT at the top of this action/.test(r.infos?.[0] || ''),
+        && /another program holds that port/.test(r.infos?.[0] || '') && /ZIPPER_GUARD_PORT/.test(r.infos?.[0] || '') && /GUARD_PORT at the top of this action/.test(r.infos?.[0] || '')
+        && /guardPort in zipper-profile\.json/.test(r.infos?.[0] || ''),
       brief({ port, r, started: started(dir) }));
   }
   // (b) BUNDLE without zipper-sidecar.mjs: one warning that names BUNDLE, before any launch.
@@ -313,6 +319,37 @@ let launchWaitMs = 0;    // its LAUNCH_WAIT_MS, read from its text
       started(dir) && r.ret === true && r.info === 1 && r.warn === 0 && r.ms < 2800
         && (r.infos?.[0] || '').startsWith(`[Ticker Sidecar Start] launched node zipper-sidecar.mjs in ${dir}: it started and holds its guard port ${port}.`),
       brief({ port, r, started: started(dir) }));
+    check('Ticker Sidecar Start: a single installation still starts without extra arguments',
+      started(dir) && readFileSync(join(dir, 'args.json'), 'utf8') === '[]');
+  }
+  // An old script silently ignores the new argument and publishes on open.
+  // A profile launch must catch the mix-up before starting that process.
+  const marker = '// ZIPPER_PROFILE_V1';
+  for (const legacy of [true, false]) {
+    const port = await freePort();
+    const dir = bundle(legacy ? 'old sidecar' : 'no profile', { script: true, bindPort: port });
+    writeFileSync(join(dir, 'pinned'), '');
+    if (legacy) writeFileSync(join(dir, 'zipper-profile.json'), JSON.stringify({ instanceName: 'Test desk', guardPort: port }));
+    else writeFileSync(join(dir, 'zipper-sidecar.mjs'), marker + '\n', { flag: 'a' });
+    const r = await runLauncher(port, dir);
+    if (started(dir)) await ended(dir);
+    check('Ticker Sidecar Start: refuses a pinned launch with ' + (legacy ? 'an older script' : 'no profile file') + ' before spawning node',
+      !started(dir) && r.ret === false && r.warn === 1 && r.info === 0 &&
+      r.warns[0].includes(legacy ? 'zipper-sidecar.mjs' : 'zipper-profile.json'));
+  }
+  const published = readFileSync(join(ROOT, 'zipper-sidecar.mjs'), 'utf8');
+  check('Ticker Sidecar Start: this release has the profile marker and option',
+    published.includes(marker) && published.includes('--profile-port='));
+  {
+    const port = await freePort();
+    const dir = bundle('pinned', { script: true, bindPort: port });
+    writeFileSync(join(dir, 'pinned'), '');
+    writeFileSync(join(dir, 'zipper-profile.json'), JSON.stringify({ instanceName: 'Test desk', guardPort: port }));
+    writeFileSync(join(dir, 'zipper-sidecar.mjs'), marker + '\n', { flag: 'a' });
+    const r = await runLauncher(port, dir);
+    await ended(dir);
+    check('Ticker Sidecar Start: a profile launch requires the pin and the probed port in the child',
+      started(dir) && r.ret === true && readFileSync(join(dir, 'args.json'), 'utf8') === JSON.stringify(['--profile-port=' + port]));
   }
 }
 

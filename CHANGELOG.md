@@ -10,6 +10,45 @@ traceability.
 
 ## [Unreleased]
 
+## [1.0.62] — 2026-12-29
+
+**Deploy from 1.0.57** after backing up both configurations and replays.
+Stop the helper for the profile you are updating. Replace the manifests,
+`zipper-sidecar.mjs` and `zipper-shared/control.html` together, restart the
+helper and reload its docks. Check a message retry, both switches and a
+profile handoff off air. Keep each profile's launcher, guard, queue and
+tournament data separate. The C# actions are unchanged from 1.0.57. For
+earlier installations, also follow the applicable steps below.
+
+### Fixed
+
+- Retrying a rejected message switch includes the intended text or clear.
+  A dropped queue entry can be retried. Text that may have gone through
+  still requires an explicit Apply to resend (ZIP-26).
+- An unanswered switch returns to its last live value and requests a fresh
+  snapshot. A newer click or a typed draft survives the timeout (ZIP-26).
+- A pinned profile recovers a final result once after a handoff even when
+  automatic scheduling was disabled. Stop and a different tournament cancel
+  the retry. Ordinary continuous polling still resumes (ZIP-28, ZIP-29).
+
+## [1.0.57] — 2026-12-29
+
+**Deploy from 1.0.55** with a backup of each bot and its stored ticker
+replay. Stop older helpers. Update the sidecar and manifests, then follow
+[Switching profiles](README.md#switching-profiles) to give each installation
+a separate folder, configuration, guard port and exact Streamer.bot name.
+Compile the new launcher with its own path, matching port and
+`REQUIRE_PROFILE` enabled. Verify the blocking queue, first replay and
+status in both directions off air. Single installations can keep the
+previous launcher. Older versions also need the applicable steps below.
+
+### Fixed
+
+- A pinned sidecar waits for its bot before sending data or accepting
+  commands. It checks again on reconnect and exits on a mismatched name.
+  Startup refuses an invalid profile or an unavailable guard instead of
+  letting two installations share a tournament (ZIP-28, ZIP-29).
+
 ## [1.0.55] — 2026-12-29
 
 **Deploy from 1.0.53** by backing up the current configuration, stored
@@ -895,7 +934,9 @@ Initial release — scrolling tournament-results ticker for Streamer.bot.
 Live-validated keyless against real start.gg and Challonge brackets across
 pre-start, mid-event and completed states.
 
-[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...main
+[Unreleased]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.62...main
+[1.0.62]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.57...v1.0.62
+[1.0.57]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.55...v1.0.57
 [1.0.55]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.53...v1.0.55
 [1.0.53]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.51...v1.0.53
 [1.0.51]: https://github.com/FlashGalatine/zipper-ticker/compare/v1.0.36...v1.0.51

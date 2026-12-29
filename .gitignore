@@ -1,5 +1,7 @@
 # Local config (API keys, tournament URL, caps) — copy config.example.json to config.json
 config.json
+# Optional matching Streamer.bot instance name and dedicated guard port
+zipper-profile.json
 # The sidecar's save in progress, and its log (with the copy it keeps once trimmed)
 config.json.tmp
 config.log

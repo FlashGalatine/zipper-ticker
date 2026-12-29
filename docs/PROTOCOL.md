@@ -661,6 +661,13 @@ a `setUrl` that clears the URL. A sidecar that starts with it on and a URL set
 polls at once. Nothing is saved while `config.json` does not load or after it
 was edited by hand while the sidecar ran.
 
+For a pinned profile with a final result still owed, `autoStart` and
+`retryFinal` are both true. Recovery waits for the matching Hello and
+uses normal backoff on fetch errors. One successful fetch stops the
+poll loop regardless of automatic scheduling. A queue acknowledgement
+clears the retry. Stop or a different URL cancels it. An explicit Start
+or Poll now requests regular polling again.
+
 The dock sends only edited fields. Omitted fields retain the sidecar's values.
 An empty text or logo string explicitly clears that field. Untouched seconds
 retain their exact milliseconds. The message checkbox sends its new state plus
