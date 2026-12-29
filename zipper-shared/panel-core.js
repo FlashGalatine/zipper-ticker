@@ -12,7 +12,7 @@
 //   ticker:command  — a command Ticker Command relayed: { command, value }. The
 //                     sidecar's status arrives this way too, as command "__status"
 //                     with the status JSON as its value.
-//   ticker:announce — an announcement: { kind, text, duration }.
+//   ticker:announce — an announcement: { kind, text, duration, zipperSendId? }.
 //   ticker:error    — { code, message, action }, action being the sender's name (an
 //                     action pasted before 1.0.32 sends { message } alone): an action
 //                     threw (code "exception"), or Ticker Push refused a tickerPayload
@@ -77,10 +77,10 @@
 // For a page: window.__ZIPPER_DO_ACTION(name, args) queues a DoAction and returns its
 // request id (a string), or false when the socket is not open (nothing is kept).
 // window.__ZIPPER_SEND_COMMAND(command, value) does the same for Ticker Command.
-// window.__ZIPPER_PANEL_CORE is { api: 2 } (frozen), set as this file runs, so a page can
-// tell this file from an older cached copy: the copy before it (Release 1.0.24 and
-// earlier) set no such marker, raised no sb:* event, and its send functions returned
-// true, not a request id. window.__ZIPPER_SB_PORT_REFUSED (true or false) is set then too.
+// window.__ZIPPER_PANEL_CORE (frozen) exposes api: 3 and announcement(args).
+// API 2 exposed request ids and sb:* events. Release 1.0.24 and earlier
+// returned true instead of a request id and set no marker. The page can
+// also read window.__ZIPPER_SB_PORT_REFUSED (true or false).
 
 (() => {
   'use strict';
@@ -101,10 +101,8 @@
   const SBPORT_REFUSED = !window.__SB_WS_URL && q.has('sbport') && !SBPORT;
   const WS_URL = window.__SB_WS_URL
     || (SBPORT ? `ws://127.0.0.1:${SBPORT}/` : DEFAULT_WS_URL);
-  // What a page can read of this file: the marker (api 2: request ids and the sb:* events;
-  // the copy before it set none, and its send functions returned true), and whether the
-  // address's ?sbport was refused. Both are set as this file runs.
-  window.__ZIPPER_PANEL_CORE = Object.freeze({ api: 2 });
+  // All page consumers can normalize an announcement exactly as the queue does.
+  window.__ZIPPER_PANEL_CORE = Object.freeze({ api: 3, announcement });
   window.__ZIPPER_SB_PORT_REFUSED = SBPORT_REFUSED;
   const SYNC_ACTION = (typeof window.__SB_SYNC_ACTION === 'string')
     ? window.__SB_SYNC_ACTION
@@ -189,8 +187,8 @@
   // Streamer.bot answers a DoAction when the action is QUEUED, not when it has run, so the
   // answer cannot pace the next send (decision 13). What shows that a run is over is its
   // own broadcast: for Ticker Command the ticker:command echo of the same command and
-  // value; for Ticker Announce the ticker:announce of the same kind and text, trimmed as
-  // the C# trims. The next request goes once the answer AND that broadcast are both in, in
+  // value. Ticker Announce echoes the normalized kind, text, duration and optional
+  // dock send ID. The next request goes once the answer AND that broadcast are both in, in
   // either order, or after SEND_RELEASE_MS. An error answer lets the next go at once
   // (nothing was queued). A broadcast that comes after its request was released is that
   // request's, not the next one's (see releasedEarly below).
@@ -213,8 +211,28 @@
   // Trimmed as the C# actions trim (.NET String.Trim, Char.IsWhiteSpace), so a text is
   // compared with what its run broadcasts. JavaScript's trim() differs at two characters:
   // it leaves U+0085 (next line), which .NET takes, and takes U+FEFF, which .NET keeps.
-  const CS_TRIM = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
-  const csTrim = (s) => String(s ?? '').replace(CS_TRIM, '');
+  const CS_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+  function csTrim(value) {
+    const s = String(value ?? '');
+    let start = 0, end = s.length;
+    while (start < end && CS_SPACE.test(s[start])) start++;
+    while (end > start && CS_SPACE.test(s[end - 1])) end--;
+    return s.slice(start, end);
+  }
+
+  // Ticker Announce reads explicit text with Arg and duration with invariant
+  // Int32.TryParse. Only integer syntax counts, including .NET's trailing NULs.
+  // The dock and transport use this same representation before matching an echo.
+  function announcement(args) {
+    const text = csTrim(args.text);
+    const kind = csTrim(args.kind) || 'custom';
+    const match = /^([+-]?[0-9]+)[\t\n\v\f\r ]*\0*$/.exec(csTrim(args.duration));
+    const n = match ? Number(match[1]) : NaN;
+    const duration = n >= -2147483648 && n <= 2147483647 ? Math.min(30, Math.max(2, n)) : 8;
+    const id = csTrim(args.zipperSendId);
+    const zipperSendId = text && /^[a-f0-9]{32}$/.test(id) ? id : undefined;
+    return { kind, text, duration, zipperSendId };
+  }
 
   // Whether a broadcast is the run of this request ending (see above). Other actions have
   // no broadcast to wait for: they go on the answer's error or the fail-safe.
@@ -224,9 +242,10 @@
       return d.type === 'ticker:command' && d.command === csTrim(a.command)
         && d.value === (a.value == null ? '' : String(a.value));
     }
-    if (job.name === 'Ticker Announce') {
-      return d.type === 'ticker:announce' && d.text === csTrim(a.text)
-        && d.kind === (csTrim(a.kind) || 'custom');
+    if (job.name === 'Ticker Announce' && d.type === 'ticker:announce') {
+      const expected = announcement(a);
+      return d.kind === expected.kind && d.text === expected.text && d.duration === expected.duration
+        && d.zipperSendId === expected.zipperSendId;
     }
     return false;
   }

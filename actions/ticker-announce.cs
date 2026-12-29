@@ -4,7 +4,7 @@
 // ephemeral: they are broadcast but never persisted, so reconnecting overlays
 // only replay tournament data.
 //
-// Broadcasts: { type:"ticker:announce", kind, text, duration }
+// Broadcasts: { type:"ticker:announce", kind, text, duration [, zipperSendId] }
 //   kind ∈ sub | raid | milestone | custom   (anything else renders as custom)
 //   duration in whole seconds: 8 when it is missing, not a whole number, or too large
 //   for an int; otherwise held to 2-30.
@@ -42,6 +42,8 @@
 //     below). A Set Argument inside Ticker Announce itself runs on every run of it, so
 //     its text would replace every trigger's, the control page's and the milestones'.
 //   • Control page / Stream Deck — DoAction with args { kind, text, duration }.
+//     The dock adds an optional zipperSendId. Echo it only for explicit text
+//     and only as 32 lowercase hex characters. Older callers need no changes.
 //   • Sidecar milestones — the Zipper sidecar calls this with kind "milestone"
 //     when a StreamElements counter crosses a configured step (README.md).
 //
@@ -85,6 +87,7 @@ public class CPHInline
 
             string kind = Arg("kind");
             string text = Arg("text");
+            string sendId = text.Length > 0 ? Arg("zipperSendId") : "";
             string user = FirstArg("user", "userName", "displayName");
 
             // Auto-compose from common Twitch trigger arguments when no explicit
@@ -134,7 +137,9 @@ public class CPHInline
 
             string json = "{\"type\":\"ticker:announce\",\"kind\":" + JsonStr(kind)
                 + ",\"text\":" + JsonStr(text)
-                + ",\"duration\":" + duration.ToString(CultureInfo.InvariantCulture) + "}";
+                + ",\"duration\":" + duration.ToString(CultureInfo.InvariantCulture);
+            if (IsDockId(sendId)) json += ",\"zipperSendId\":" + JsonStr(sendId);
+            json += "}";
             CPH.LogInfo("[Ticker Announce] " + json);
             CPH.WebsocketBroadcastJson(json);
             return true;
@@ -147,6 +152,16 @@ public class CPHInline
             catch (Exception) { }
             return false;
         }
+    }
+
+    static bool IsDockId(string id)
+    {
+        if (id.Length != 32) return false;
+        foreach (char c in id)
+        {
+            if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+        }
+        return true;
     }
 
     // An argument as text, trimmed; "" when it is missing. It is read as an object and

@@ -159,6 +159,7 @@
     </div>
     <button class="primary" id="btn-announce">Send</button>
   </div>
+  <div class="page-note" id="ann-note" role="status"></div>
 </fieldset>
 
 <fieldset>
@@ -183,10 +184,8 @@
   //                  can connect, so the page says the file did not load. The body
   //                  starts with class "offline" for this case; a panel-core that
   //                  loads sets that class itself. Checked once, at start.
-  //   oldCore        the panel-core.js that loaded sets no __ZIPPER_PANEL_CORE: an older
-  //                  copy, kept by OBS or the browser. It raises none of the sb:* events
-  //                  the lines below need, so the page says to reload. Checked once, at
-  //                  start.
+  //   oldCore        an older panel-core.js kept by OBS or the browser lacks the
+  //                  announcement helper. The oldest copies also lack sb:* events.
   //   portRefused    panel-core refused this page's ?sbport and connected to nothing
   //                  (its __ZIPPER_SB_PORT_REFUSED, or sb:connection's reason)
   //   offline        the socket is closed: "Streamer.bot offline"
@@ -213,11 +212,10 @@
   const HEARTBEAT_MS = 3000;
   const PROBE_MS = 10000;
   const link = {
-    // An older panel-core.js sends, but returns true and not a request id, and raises no
-    // sb:* event. Only a copy that loaded is named: with none, there is nothing to name.
+    // Only warn about the version of a file that actually loaded.
     noCore: typeof window.__ZIPPER_DO_ACTION !== 'function',
     oldCore: typeof window.__ZIPPER_DO_ACTION === 'function'
-      && !(window.__ZIPPER_PANEL_CORE && window.__ZIPPER_PANEL_CORE.api >= 2),
+      && !(window.__ZIPPER_PANEL_CORE && window.__ZIPPER_PANEL_CORE.api >= 3),
     portRefused: window.__ZIPPER_SB_PORT_REFUSED === true,
     connected: null,          // null until the socket first opens or closes
     missing: new Set(),       // actions Streamer.bot says it does not have
@@ -289,13 +287,14 @@
   // starts with the answer (or with no answer in 800 ms) and lasts ECHO_WAIT_MS. When it
   // runs out the page says "did not answer" and keeps the request as late: an echo that
   // still comes ends it, so the Announce box still clears and a Ticker Command's echo
-  // still arms the heartbeat. A ticker:error ends the waits the same way, without "did
-  // not answer": its own line says what went wrong. Only the newest LATE_MAX late
-  // requests are kept, and none outlives a reconnect.
+  // still arms the heartbeat. A ticker:error suppresses "did not answer".
+  // It cannot identify an announcement send, so it leaves that send's
+  // double-click timer running. Only the newest LATE_MAX late requests
+  // are kept, and none outlives a reconnect.
   const LATE_MAX = 16;
   const awaitingEcho = new Map(); // id → { action, command, value, text, probe, timer, late }
   const probeIds = new Set();     // ids of status probes, which are not clicks
-  // An older panel-core.js (link.oldCore) gives true for every request, not its id, and
+  // A pre-API 2 panel-core.js gives true for every request, not its id, and
   // raises no answer. Each such request is kept under an id of the page's own, so one
   // does not take another's place. Its wait for the echo starts when the current
   // panel-core's sb:action-timeout would come (NO_ANSWER_MS, its 800 ms).
@@ -321,7 +320,13 @@
   function startEchoWait(id) {
     const e = awaitingEcho.get(id);
     if (!e || e.timer || e.late) return;
-    e.timer = setTimeout(() => { e.timer = null; markLate(id); link.noAnswer.add(e.action); showBanner(); }, ECHO_WAIT_MS);
+    e.timer = setTimeout(() => {
+      e.timer = null;
+      markLate(id);
+      if (e.untagged) noteUntagged(e);
+      else if (!e.suppressNoAnswer) link.noAnswer.add(e.action);
+      showBanner();
+    }, ECHO_WAIT_MS);
   }
   function endEchoWait(id) {
     const e = awaitingEcho.get(id);
@@ -335,9 +340,6 @@
     for (const [id, e] of awaitingEcho) if (e.late && match(e)) return [id, e];
     return null;
   }
-  // Trimmed as JavaScript and the C# actions both trim: U+0085, which only .NET takes,
-  // as well. The text kept to match an echo is then the text the action broadcasts.
-  const trimText = (s) => String(s ?? '').replace(/^[\s\u0085]+|[\s\u0085]+$/g, '');
 
   // One command per click. Returns its request id, or false when it was not sent.
   const send = (command, value) => {
@@ -530,17 +532,42 @@
   // The sidecar already has the changes in memory. Retry that save without
   // sending the contents of any box (including newer, unsubmitted drafts).
   $('btn-retry').onclick = () => { if (!$('btn-retry').hidden) send('setOptions', '{}'); };
-  // The Announce box clears only when its announcement comes back (the echo), so one
-  // typed while Streamer.bot is offline, or that its action never runs, is kept. A click
-  // while the same text is still on its way sends nothing: it would show it twice.
+  // ZIP-27. The wire id distinguishes even identical sends from two docks.
+  // An edit invalidates the local match, including editing and undoing it.
+  let latestSendId = null;
+  function forgetSend() {
+    latestSendId = null;
+    $('ann-note').textContent = '';
+  }
+  for (const field of ['ann-kind', 'ann-text', 'ann-dur']) $(field).addEventListener('input', forgetSend);
+  function currentAnnouncement() {
+    const args = { kind: $('ann-kind').value, text: $('ann-text').value, duration: $('ann-dur').value };
+    if (window.__ZIPPER_PANEL_CORE?.announcement) return window.__ZIPPER_PANEL_CORE.announcement(args);
+    // A cached older client can still send while the reload warning is visible.
+    // For the dock's fixed kind list and HTML number field, match .NET Trim
+    // (including U+0085, excluding FEFF) and the action's Int32 bounds.
+    const space = /\p{White_Space}/u;
+    let start = 0, end = args.text.length;
+    while (start < end && space.test(args.text[start])) start++;
+    while (end > start && space.test(args.text[end - 1])) end--;
+    const n = /^[+-]?[0-9]+$/.test(args.duration) ? Number(args.duration) : NaN;
+    const duration = n >= -2147483648 && n <= 2147483647 ? Math.min(30, Math.max(2, n)) : 8;
+    return { kind: args.kind, text: args.text.slice(start, end), duration };
+  }
+  function sameAnnouncement(entry, d) {
+    return entry.action === 'Ticker Announce' && entry.kind === d.kind && entry.text === d.text && entry.duration === d.duration;
+  }
+  function noteUntagged(entry) {
+    if (entry.zipperSendId === latestSendId) {
+      $('ann-note').textContent = 'An identical untagged announcement arrived. Check the ticker before retrying. Update Ticker Announce to confirm sends.';
+    }
+  }
   $('btn-announce').onclick = () => {
-    const text = trimText($('ann-text').value);
-    if (!text) return;
-    if (echoOf((x) => x.action === 'Ticker Announce' && !x.late && x.text === text)) return;
+    const draft = currentAnnouncement();
+    if (!draft.text || echoOf((x) => !x.late && sameAnnouncement(x, draft))) return;
+    const zipperSendId = newSendId();
     const id = window.__ZIPPER_DO_ACTION ? window.__ZIPPER_DO_ACTION('Ticker Announce', {
-      kind: $('ann-kind').value,
-      text,
-      duration: $('ann-dur').value,
+      kind: draft.kind, text: draft.text, duration: $('ann-dur').value, zipperSendId,
     }) : false;
     if (!id) {
       clickNote = 'Not connected to Streamer.bot: that announcement was not sent.';
@@ -548,7 +575,9 @@
       return;
     }
     if (clickNote) { clickNote = ''; showNotes(); }
-    track(id, { action: 'Ticker Announce', text, probe: false });
+    $('ann-note').textContent = '';
+    latestSendId = zipperSendId;
+    track(id, { action: 'Ticker Announce', ...draft, zipperSendId, probe: false });
   };
 
   // ── Streamer.bot's answers (panel-core) ───────────────────────────────────────
@@ -562,6 +591,7 @@
     link.sidecarSilent = false;
     clearHeartbeat();
     for (const id of [...awaitingEcho.keys()]) endEchoWait(id);
+    forgetSend();
     link.connected = !!d.connected;
     dockProbe = link.connected ? 'dock:' + newSendId() : '';
     awaitSettings();
@@ -602,19 +632,37 @@
     const message = typeof d.message === 'string' ? d.message.trim() : '';
     const code = typeof d.code === 'string' ? d.code.trim() : '';
     link.runError = message ? (code && !message.includes(code) ? `${message} (${code})` : message) : (code || 'no reason given');
-    // A run that threw broadcasts no echo. The requests waiting for one stop waiting
-    // without "did not answer", which would outlive this line and blame the wrong thing.
-    for (const id of [...awaitingEcho.keys()]) if (awaitingEcho.get(id)?.timer) markLate(id);
+    // An error ends the banner's wait for all active echoes. It can come
+    // from another run, so keep suppressing duplicate announcements until
+    // their own echo arrives or their original wait expires.
+    for (const [id, request] of awaitingEcho) {
+      if (!request.timer) continue;
+      if (request.action === 'Ticker Announce') request.suppressNoAnswer = true;
+      else markLate(id);
+    }
     showBanner();
   });
   window.addEventListener('ticker:announce', (e) => {
     const d = e.detail || {};
     link.noAnswer.delete('Ticker Announce');
     link.runError = null;
-    const hit = echoOf((x) => x.action === 'Ticker Announce' && x.text === d.text);
+    const hit = echoOf((x) => sameAnnouncement(x, d) && x.zipperSendId === d.zipperSendId);
     if (hit) {
       endEchoWait(hit[0]);
-      if (trimText($('ann-text').value) === hit[1].text) $('ann-text').value = '';
+      if (latestSendId === d.zipperSendId && sameAnnouncement(hit[1], currentAnnouncement())) {
+        $('ann-text').value = '';
+        forgetSend();
+      }
+    } else if (d.zipperSendId === undefined) {
+      // A legacy action or a trigger can produce the same tuple. Give our real
+      // reply the full wait, then let the operator decide whether to retry.
+      // After two timeouts, prefer the current retry over an older late send.
+      const pending = echoOf((x) => x.zipperSendId === latestSendId && sameAnnouncement(x, d))
+        || echoOf((x) => sameAnnouncement(x, d));
+      if (pending) {
+        pending[1].untagged = true;
+        if (pending[1].late) noteUntagged(pending[1]);
+      }
     }
     showBanner();
   });

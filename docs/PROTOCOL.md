@@ -547,7 +547,8 @@ when the action is queued, not when it has run, so the next one goes once the
 answer **and** the run's own broadcast are both in (the `ticker:update` with
 that `generatedAt`, compared as a time, since Streamer.bot can write a date in
 another form, `…:00.120Z` as `…:00.12Z`; the `__status` with that `seq`; the
-`ticker:announce` with that kind and text), or after 800 ms. An error answer
+untagged `ticker:announce` with the milestone's kind, text and numeric
+duration), or after 800 ms. An error answer
 lets the next go at once, and a `ticker:error` counts as the end of the run. A
 push waiting to go is replaced by a newer push, and a status by a newer status;
 announcements are never merged.
@@ -687,8 +688,9 @@ fields in that group. A clean Apply or Set sends nothing.
 > run, so a page sends its next request
 > only once Streamer.bot's answer and the run's own broadcast are both in (the
 > `ticker:command` with the same command and value, or the `ticker:announce`
-> with the same kind and text), or after 800 ms. Text is trimmed as the C#
-> trims it, which takes U+0085 (next line) as well. An error answer lets the
+> with the same kind, text, numeric duration and optional send ID), or after
+> 800 ms. The action trims U+0085 (next line) and preserves U+FEFF.
+> An error answer lets the
 > next go at once. A broadcast that comes after its request was let go at
 > 800 ms belongs to that request, not to the next one alike, for up to 5 s.
 > The sidecar's own sends follow the same rule, and also take a `ticker:error`
@@ -719,6 +721,15 @@ again. Ephemeral — never persisted, so reconnecting overlays don't replay them
 
 - `kind` ∈ `sub | raid | milestone | custom` (styles the pill; anything else
   renders as custom). `duration` is clamped 2–30 s (default 8).
+- `zipperSendId` is optional. For explicit text only, the action echoes a
+  trimmed ID of 32 lowercase hexadecimal digits. It omits invalid IDs and
+  never tags a line composed from trigger arguments. IDs identify sends,
+  provide no authentication and do not affect which alerts the strip shows.
+- The dock and transport use the same normalization as Ticker Announce for
+  explicit sends. Trim the kind and text as .NET does. A blank kind defaults
+  to `custom`. Read duration as an invariant signed 32-bit decimal integer.
+  Missing, fractional and overflowing values default to 8. Clamp a valid
+  number to 2 through 30. A reply carries the resulting duration as a number.
 - Broadcast by the **Ticker Announce** action. Sources:
   - **SB Twitch triggers** (Subscription, Resubscription, Gift Subscription,
     Gift Bomb, Raid): add the action to the trigger; with no `text` arg it
@@ -762,7 +773,15 @@ again. Ephemeral — never persisted, so reconnecting overlays don't replay them
     `Ticker Announce` itself, which runs on every run of it and would replace
     every trigger's text, the control page's and the milestones'. The action's
     header has the steps.
-  - **Control page**: the Announcement box DoActions it directly.
+  - **Control page** sends a fresh ID on every manual announcement and retry.
+    The dock ignores repeated clicks on an identical pending request.
+    Only a matching ID, kind, text and duration can settle a tagged request.
+    Clearing the input also requires the latest send and no intervening edit
+    or reconnect. Even an edit followed by Undo counts as a new draft.
+    An untagged match can come from an older action or someone else. It
+    leaves the draft in place and triggers a note if the tagged reply never
+    arrives. The queue's release timer still allows subsequent sends.
+    Any announcement can clear the general action error as before.
   - **Sidecar milestones**: when a StreamElements session counter crosses a
     configured step (see below), the sidecar fires it with kind `milestone`, a
     duration of 10 s, and a fixed text for each metric, where N is the
@@ -866,13 +885,17 @@ reconnect. A status does not end it: the sidecar sends one straight after most
 pushes of its own, which would take a failed push's line away at once. Nor
 does a command another sender ran through `Ticker Command`, unless the page
 sent the same command and value and has not had its echo yet: it tells an echo
-by those two alone. A code it does not know is shown the same way. The page does not read which action sent it, so it stops waiting for
-the echo of every request still waiting for one: a click, or the `status` the
-page sends on its own, that Streamer.bot answered ok or did not answer within
-800 ms. It does not then say they "did not answer". A request still inside its
-first 800 ms with no answer keeps waiting. An echo that still comes for a
-request it stopped ends that request as an echo in time would: the Announce box
-still clears.
+by those two alone. A code it does not know is shown the same way. The page
+does not read which action sent it. For the banner, it stops waiting for
+the echo of every request still waiting for one. This covers a click or an
+automatic `status` that Streamer.bot answered ok or did not answer within
+800 ms. The banner does not subsequently report that they "did not answer".
+A request still inside its first 800 ms with no answer keeps waiting.
+
+An error does not identify a particular announcement send. Double-click
+protection for an announcement stays in effect until its own reply or the
+original echo deadline. A matching late reply can still clear an unchanged
+draft if it belongs to the latest send.
 
 ## Test hook
 

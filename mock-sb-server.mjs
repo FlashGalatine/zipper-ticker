@@ -668,6 +668,7 @@ function runTickerAnnounce(args) {
   }
   let kind = arg('kind');
   let text = arg('text');
+  const sendId = text.length > 0 ? arg('zipperSendId') : '';
   const user = firstArg('user', 'userName', 'displayName');
   // Auto-compose from common Twitch trigger arguments when no explicit text was set.
   if (text.length === 0) {
@@ -700,7 +701,8 @@ function runTickerAnnounce(args) {
   if (duration === null) duration = 8;
   duration = Math.min(30, Math.max(2, duration));
   stats.announceCount++;
-  broadcast(customEvent('{"type":"ticker:announce","kind":' + jsonStr(kind) + ',"text":' + jsonStr(text) + ',"duration":' + duration + '}'));
+  const tag = /^[a-f0-9]{32}$/.test(sendId) ? ',"zipperSendId":' + jsonStr(sendId) : '';
+  broadcast(customEvent('{"type":"ticker:announce","kind":' + jsonStr(kind) + ',"text":' + jsonStr(text) + ',"duration":' + duration + tag + '}'));
   console.log(`[mock] Ticker Announce (${kind}) — ${text}`);
 }
 

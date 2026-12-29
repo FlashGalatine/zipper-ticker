@@ -184,6 +184,16 @@ can still send whole groups. A new dock connected to an older sidecar waits
 for settings because it cannot verify their freshness. No C# paste or overlay
 change is needed.
 
+**Upgrading from 1.0.53 for ZIP-27.** Stop the sidecar. Back up its settings,
+the last ticker payload and the existing Streamer.bot actions. Install the
+release manifests, `zipper-sidecar.mjs` and `zipper-shared` together.
+Re-paste and compile only [Ticker Announce](actions/ticker-announce.cs) for
+this change. Keep its triggers, references and blocking queue. Restart one
+sidecar and reload every dock. If you see an older panel-core warning,
+refresh the dock's cache. Verify that an announcement clears only the
+sending dock's unchanged draft. Older installations also need the earlier
+upgrade steps and any action changes since their installed version.
+
 **The sidecar must be running** — it's what turns control-page clicks into
 polls and pushes. If it isn't up, the control page shows a red banner, and the
 Set, Start polling, Poll now, Stop, Options Apply, Apply caps and message Apply
@@ -477,10 +487,15 @@ message is set on the control page, or from a Stream Deck with the
   repeat one. Edit the file with the sidecar stopped, or restart it
   afterwards (see step 4). The token stays in the file;
   it is never broadcast, and never written to the log.
-- **Manual:** the control page's Announcement box sends anything you type.
-  The text stays in the box until the announcement comes back from
-  Streamer.bot, then the box clears. A second click on Send while the same
-  text is still on its way sends nothing, so it is not shown twice.
+- **Manual sends** clear the Announcement box only when Streamer.bot replies
+  to that particular send and you have left the draft alone. A second click
+  while the same kind, text and duration are pending does nothing. Change
+  the kind or seconds to send a different alert. A late reply cannot erase a
+  later edit or a retry. After a timeout, check the ticker before retrying.
+- **Untagged alerts** from an older action, a trigger or a milestone still
+  display. The dock keeps the draft when an identical untagged alert arrives.
+  If the dock keeps showing that warning after your own sends, update
+  Ticker Announce and refresh the dock.
 - **Repeats:** an announcement identical to the one before it (the same kind
   pill, text and duration), sent while that one is still on the strip or waiting
   for its turn, is shown once. Sent again after it has gone, it shows again.
